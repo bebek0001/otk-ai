@@ -11,13 +11,14 @@ from tkinter import filedialog, messagebox
 from core import logger
 from core.m3d_reader import read_m3d
 from core.sortament_engine import find_candidates
+from ui import thread_bridge
 
 
 class SortamentScreen(ctk.CTkFrame):
     def __init__(self, master):
         super().__init__(master, fg_color="transparent")
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        self.grid_rowconfigure(4, weight=1)
         self.files = []
         self.rows = []
         self.busy = False
@@ -137,11 +138,11 @@ class SortamentScreen(ctk.CTkFrame):
                 except Exception as exc:
                     logger.error(f"Подбор сортамента {path}: {exc}")
                     results.append(self._error_row(path, str(exc)))
-                self.after(0, self.status.configure, {"text": f"Обработано {index + 1} из {len(files)}"})
-                self.after(0, self.progress.set, (index + 1) / len(files))
+                thread_bridge.post(self.status.configure, {"text": f"Обработано {index + 1} из {len(files)}"})
+                thread_bridge.post(self.progress.set, (index + 1) / len(files))
         finally:
             worker.close()
-        self.after(0, self._finish, results)
+        thread_bridge.post(self._finish, results)
 
     @staticmethod
     def _error_row(path, error):
