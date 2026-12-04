@@ -45,11 +45,11 @@ def find_candidates(dims, density=None, allowance_mm=0.0):
     """Возвращает все каталожные сечения, чьи габариты укладываются в модель."""
     try:
         ds = sorted(float(x) for x in dims)
-        rho = float(density or 7850.0)
+        rho = float(density) if density is not None else None
         allowance = max(0.0, float(allowance_mm))
     except (TypeError, ValueError):
         return []
-    if len(ds) != 3 or ds[0] <= 0 or ds[-1] > 100000 or not 500 <= rho <= 25000:
+    if len(ds) != 3 or ds[0] <= 0 or ds[-1] > 100000 or (rho is not None and not 500 <= rho <= 25000):
         return []
     a, b, length = ds[0] + allowance, ds[1] + allowance, ds[2] + allowance
     out = []
