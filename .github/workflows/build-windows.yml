@@ -1,6 +1,8 @@
 name: Build OTK AI for Windows
 
 on:
+  push:
+    branches: [main, 'feature/**']
   workflow_dispatch:
 
 jobs:

@@ -9,6 +9,7 @@ from integrations.kompas.client import KompasWorker
 
 FAKE = textwrap.dedent('''
     import json, sys, time
+    sys.stdout.reconfigure(encoding='utf-8')
     for line in sys.stdin:
         r = json.loads(line)
         if r["cmd"] == "quit":
