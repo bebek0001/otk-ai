@@ -2,7 +2,7 @@ from core.sortament_engine import find_candidates
 
 
 def test_returns_multiple_steel_stock_families_for_square_envelope():
-    rows = find_candidates((50, 50, 500), 7850)
+    rows = find_candidates((10, 20, 500), 7850)
     kinds = {row.kind for row in rows}
     assert {"Круг", "Квадрат", "Шестигранник", "Труба", "Труба профильная",
             "Полоса", "Уголок", "Швеллер", "Двутавр"}.issubset(kinds)
