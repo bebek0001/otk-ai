@@ -5,6 +5,7 @@ from ui.screens.settings_screen import SettingsScreen
 from ui.screens.model3d_tool import Model3DToolScreen
 from ui.screens.ai_assistant import AIAssistantScreen
 from ui.screens.batch_tool import BatchToolScreen
+from ui.screens.sortament_tool import SortamentScreen
 from ui.screens.kompas_tool import KompasToolScreen
 from ui.screens.m3d_only_tool import M3DOnlyToolScreen
 from ui.screens.confirm_queue_tool import ConfirmQueueScreen
@@ -149,6 +150,7 @@ class Sidebar(ctk.CTkFrame):
             ("ИИ Ассистент",    "ai_assistant"),
             ("Пакетная обработка", "batch"),
             ("КОМПАС",          "kompas"),
+            ("Обработка сортамента", "sortament"),
             ("Очередь подтверждения", "confirm_queue"),
             ("Помощник технолога", "assistant"),
             ("Обзор",           "overview"),
@@ -262,6 +264,8 @@ class App(ctk.CTk):
             self.current = BatchToolScreen(self.content)
         elif key == "kompas":
             self.current = KompasToolScreen(self.content)
+        elif key == "sortament":
+            self.current = SortamentScreen(self.content)
         elif key == "confirm_queue":
             self.current = ConfirmQueueScreen(self.content)
         elif key == "assistant":
