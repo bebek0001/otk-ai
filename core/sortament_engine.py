@@ -56,24 +56,24 @@ def find_candidates(dims, density=None, allowance_mm=0.0):
 
     # Лист: толщина не меньше минимального размера; стороны листа покрывают план.
     for t in SHEET_THICKNESSES:
-        if t + 0.05 >= ds[0] and t <= ds[0] * 1.25 + 1.0:
+        if t + 0.05 >= ds[0]:
             out.append(_candidate("Лист", "Лист горячекатаный", "ГОСТ 19903-2015",
                                   f"{t:g} × {b:g} × {length:g} мм", length,
-                                  b * length, rho))
+                                  b * t, rho))
 
     # Плоские профили по поперечному габариту.
     for d in ROUND_D:
-        if d >= a and d <= b * 1.001:
+        if d >= b:
             out.append(_candidate("Круг", "Круглый прокат", "ГОСТ 2590-2006",
                                   f"Ø{d} мм; L={length:g} мм", length,
                                   pi * d * d / 4, rho))
     for d in SQUARE_D:
-        if d >= a and d <= b:
+        if d >= b:
             out.append(_candidate("Квадрат", "Квадрат", "ГОСТ 2591-2006",
                                   f"{d} × {d} мм; L={length:g} мм", length, d*d, rho))
     for d in HEX_D:
         across = d * 2 / sqrt(3)
-        if across >= a and across <= b:
+        if across >= b:
             out.append(_candidate("Шестигранник", "Шестигранник", "ГОСТ 2879-2006",
                                   f"S={d} мм; L={length:g} мм", length,
                                   sqrt(3) * d*d / 2, rho))
@@ -83,7 +83,7 @@ def find_candidates(dims, density=None, allowance_mm=0.0):
         for wall in WALLS:
             if 2*wall >= d:
                 continue
-            if d >= b and d <= min(a, b) * 1.05:
+            if d >= b:
                 area = pi * (d*d - (d-2*wall)**2) / 4
                 out.append(_candidate("Труба", "Труба круглая", "ГОСТ 8732-78",
                                       f"Ø{d} × {wall} мм; L={length:g} мм", length, area, rho))
@@ -91,7 +91,7 @@ def find_candidates(dims, density=None, allowance_mm=0.0):
     # Профильная труба: наружные стороны, затем толщина стенки.
     for h in PROFILE_SIDES:
         for w in PROFILE_SIDES:
-            if h < w or h < a or w < a or h > b or w > b:
+            if h < w or h < b or w < b:
                 continue
             for wall in WALLS:
                 if 2*wall >= w:
@@ -120,11 +120,11 @@ def find_candidates(dims, density=None, allowance_mm=0.0):
     for h in CHANNEL_H:
         if h >= b and h/2 >= a:
             out.append(_candidate("Швеллер", "Швеллер", "ГОСТ 8240-97",
-                                  f"№{h}; L={length:g} мм", length, h*8, rho))
+                                  f"№{h}; L={length:g} мм", length, None, rho))
     for h in BEAM_H:
         if h >= b and h/2 >= a:
             out.append(_candidate("Двутавр", "Двутавр", "ГОСТ 8239-89",
-                                  f"№{h}; L={length:g} мм", length, h*10, rho))
+                                  f"№{h}; L={length:g} мм", length, None, rho))
 
     # Стабильная сортировка по типу и возрастанию размера; дубликаты удаляются.
     unique = {}
