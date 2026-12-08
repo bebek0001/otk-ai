@@ -42,6 +42,29 @@ def has_explicit_material(material: str, material_mark: str = "") -> bool:
     return bool(explicit_material_mark(material, material_mark))
 
 
+def recommendation_summary(row: dict) -> str:
+    """Format a proposal for the KOMPAS tab without presenting it as a fact."""
+    confidence = str(row.get("recommendation_confidence") or "").strip()
+    if not confidence:
+        return ""
+    parts = []
+    stock = str(row.get("new_sortament") or row.get("stock") or "").strip()
+    size = str(row.get("stock_size") or "").strip()
+    if stock:
+        parts.append("сортамент: " + stock + (f"; размер: {size}" if size else ""))
+    material = str(row.get("recommended_material") or "").strip()
+    if material:
+        parts.append("кандидат материала: " + material)
+    parts.append("уверенность: " + confidence)
+    source = str(row.get("recommendation_source") or "").strip()
+    if source:
+        parts.append("источник: " + source)
+    reason = str(row.get("error") or row.get("reason") or "").strip()
+    if reason:
+        parts.append("пояснение: " + reason)
+    return "Предварительная рекомендация (требует подтверждения): " + "; ".join(parts)
+
+
 def exact_etalon_recommendation(info, etalon: Optional[dict]) -> dict:
     """Return a reviewable suggestion from an exact drawing-number etalon.
 

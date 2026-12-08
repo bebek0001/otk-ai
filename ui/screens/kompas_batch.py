@@ -198,16 +198,20 @@ class KompasBatchPanel(ctk.CTkFrame):
     def _finish(self, used: dict, total: int, kerr: str = ""):
         from ui.screens import batch_tool as bt
         self._results.sort(key=lambda r: bt._drawing_sort_key(r.get("drawing_no", "")))
+        from core.m3d_recommendation import recommendation_summary
         lines = [f"{'№':>3}  {'Обозначение':<20} {'Наименование':<18} "
                  f"{'Размер':<26} {'Заг.':>8} {'Чист.':>8}  {'Файл':<32} Источник / замечание"]
         for n, r in enumerate(self._results, 1):
             note = r.get("source", "")
-            if r.get("error"):
+            if r.get("error") and not r.get("recommendation_confidence"):
                 note += f" | {r['error']}"
             lines.append(
                 f"{n:>3}  {r.get('drawing_no', ''):<20} {r.get('part_name', '')[:18]:<18} "
                 f"{r.get('stock_size', '')[:26]:<26} {r.get('stock_mass_kg', ''):>8} "
                 f"{r.get('clean_mass_kg', ''):>8}  {r.get('file', '')[:32]:<32} {note}")
+            summary = recommendation_summary(r)
+            if summary:
+                lines.append("     " + summary)
         self._write("\n".join(lines))
         self._progress.set(1.0)
         ok = sum(1 for r in self._results if r.get("status") == "ОК")

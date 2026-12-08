@@ -4,6 +4,7 @@ from core.m3d_recommendation import (
     exact_etalon_recommendation,
     explicit_material_mark,
     has_explicit_material,
+    recommendation_summary,
 )
 
 
@@ -91,3 +92,35 @@ def test_recommendation_is_exported_as_a_proposal_with_explanation():
     assert exported[3] == "Круг 40 ГОСТ 2590-2006"
     assert exported[4] == "Круг 40, L=120"
     assert "требуется подтверждение" in exported[-1]
+
+
+def test_kompas_tab_summary_separates_proposal_material_confidence_and_source():
+    summary = recommendation_summary({
+        "new_sortament": "Круг 40 ГОСТ2590-2006",
+        "stock_size": "L=120",
+        "recommended_material": "Сталь 45 ГОСТ1050-2013",
+        "recommendation_confidence": "высокая",
+        "recommendation_source": "Точный эталон по обозначению 123.45.67.890",
+        "error": "Сверьте ревизию и подтвердите у технолога.",
+    })
+    assert summary.startswith("Предварительная рекомендация (требует подтверждения)")
+    assert "сортамент: Круг 40" in summary
+    assert "кандидат материала: Сталь 45" in summary
+    assert "уверенность: высокая" in summary
+    assert "источник: Точный эталон" in summary
+    assert "Сверьте ревизию" in summary
+
+
+def test_kompas_tab_does_not_render_empty_recommendation_as_a_fact():
+    assert recommendation_summary({"new_sortament": "Круг 40"}) == ""
+
+
+def test_live_kompas_result_keeps_exact_etalon_as_unconfirmed_proposal():
+    from integrations.kompas.adapter import KompasReadResult, _apply_etalon_recommendation
+
+    result = KompasReadResult(ok=True, status="ОК", source="КОМПАС(live)+база")
+    _apply_etalon_recommendation(result, "123.45.67.890", "", _etalon())
+    assert result.status == "⚠ рекомендация: подтвердить"
+    assert result.source.endswith("(рекомендация)")
+    assert result.recommendation["available"] is True
+    assert result.recommendation["material"] == "Сталь45 ГОСТ1050-2013"
