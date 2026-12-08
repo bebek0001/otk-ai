@@ -1,6 +1,9 @@
 name: Build OTK AI for Windows
 
 on:
+  push:
+    branches:
+      - test/m3d-sortament-recommendation-windows
   workflow_dispatch:
 
 jobs:
