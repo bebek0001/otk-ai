@@ -59,6 +59,33 @@ def test_measure_reads_and_always_closes():
     assert r2.dims is None and r2.error and doc2.closed
 
 
+def test_measure_adds_step_topology_hint_without_touching_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from integrations.kompas import step_export
+    from core import step_reader
+
+    class Part(_Part):
+        Marking = "123.45.67"
+        Mass = 12.5
+
+    part = Part(True)
+    doc = _Doc(part)
+    source = tmp_path / "source.m3d"
+    source.write_bytes(b"original")
+    monkeypatch.setattr(step_export, "export_doc_to_step", lambda app, opened, out: (True, ["fake export"]))
+    monkeypatch.setattr(step_reader, "read_step", lambda path, density: SimpleNamespace(
+        shape_type="Квадрат", stock_size_hint="Квадрат 60, L=500", mass_part_kg=10,
+        mass_blank_kg=15, density_used=density, volume_mm3=1, bbox_volume_mm3=1,
+        dx=60, dy=60, dz=500,
+    ))
+
+    result = kb.measure(_App(doc), str(source))
+    assert result.stock_hint["shape_type"] == "Квадрат"
+    assert result.stock_hint["density_assumed"] is True
+    assert doc.closed
+    assert source.read_bytes() == b"original"
+
+
 def test_stock_from_body_sheet_and_linear():
     st = ms.stock_from_body((120, 5, 230), "Лист$d5 ГОСТ 19903-2015;Ст3пс ГОСТ 14637-89$", 0.972, 7850)
     assert (st.h_mm, st.l_mm) == (120.0, 230.0) and st.method == "габарит КОМПАС"

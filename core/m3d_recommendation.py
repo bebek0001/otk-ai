@@ -65,6 +65,27 @@ def recommendation_summary(row: dict) -> str:
     return "Предварительная рекомендация (требует подтверждения): " + "; ".join(parts)
 
 
+def mark_stock_unresolved(row: dict) -> dict:
+    """Keep unidentified stock blank; material grade is not an assortment."""
+    row.update({
+        "new_sortament": "",
+        "zagotovka_full": "",
+        "drawing_sortament": "",
+        "stock_size": "",
+        "stock_mass_kg": "",
+        "status": "⚠ сортамент не определён",
+        "error": (
+            "Марка материала сохранена отдельно, но сортамент и размер заготовки "
+            "не найдены в модели или точном эталоне. По одной марке стали, массе "
+            "и габаритной коробке тип проката достоверно определить нельзя. "
+            "Нужны точный эталон по обозначению, сортамент в свойствах модели "
+            "или подтверждение технолога."
+        ),
+        "source": "M3D",
+    })
+    return row
+
+
 def exact_etalon_recommendation(info, etalon: Optional[dict]) -> dict:
     """Return a reviewable suggestion from an exact drawing-number etalon.
 

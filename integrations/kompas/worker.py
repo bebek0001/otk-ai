@@ -38,6 +38,7 @@ def _handlers() -> Dict[str, Callable[[dict], dict]]:
         r = ses.body(req["path"])
         return {"dims": list(r.dims) if r.dims else None, "error": r.error,
                 "attempts": r.attempts, "exact": bool(r.exact),
+                "stock_hint": r.stock_hint,
                 "embs": [dict(e, dims=list(e["dims"]) if e.get("dims") else None) for e in r.embs]}
 
     def close(_req: dict) -> dict:

@@ -753,7 +753,9 @@ def _fmt_blank_mass(v) -> str:
 
 def _fill_from_stock(result: dict, card: dict, stock, info) -> None:
     """Строка по заготовке, прочитанной из самой модели."""
-    mat_show = re.sub(r"\s*;\s*", "/ ", (card.get("material") or "").strip())
+    is_theoretical = str(stock.method or "").startswith("теоретическая рекомендация")
+    mat_show = (stock.section if is_theoretical else
+                re.sub(r"\s*;\s*", "/ ", (card.get("material") or "").strip()))
     result["new_sortament"] = mat_show
     result["zagotovka_full"] = mat_show
     result["drawing_sortament"] = ""          # то же самое уже в «Заготовка»
@@ -761,6 +763,10 @@ def _fill_from_stock(result: dict, card: dict, stock, info) -> None:
     if stock.blank_mass_kg is not None:
         result["stock_mass_kg"] = _fmt_blank_mass(stock.blank_mass_kg)
     result["source"] = "КОМПАС" if "КОМПАС" in (stock.method or "") else "M3D"
+    if is_theoretical:
+        result["status"] = "⚠ рекомендация: подтвердить"
+        result["source"] = "M3D+КОМПАС+STEP (теоретический сортамент)"
+        return
     if stock.method == "эскиз модели":
         result["status"] = STATUS_CONTOUR
         result["error"] = "Размер листа по эскизу модели (средняя уверенность): проверьте"
@@ -780,7 +786,8 @@ def _m3d_side_allowance() -> float:
         return 5.0
 
 
-def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass=None) -> dict:
+def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass=None,
+                    stock_hint=None) -> dict:
     """Модель КОМПАС (.m3d) читается по своему содержимому: свойства (обозначение,
     наименование, сортамент, марка, масса) и габарит тела (core.m3d_stock).
     emb: одно из исполнений модели (-01, -02), base: заготовка основного
@@ -890,6 +897,16 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
             stock = m3d_stock.with_material(base, info.material, info.density)
         if stock is None:
             stock = m3d_stock.read_stock(m3d_path, info.material, info.mass_kg, info.density)
+        if stock is None and stock_hint:
+            stock = m3d_stock.stock_from_step_hint(stock_hint, info.density)
+        if (stock is not None and stock_hint
+                and str(stock.method or "").startswith("теоретическая рекомендация")
+                and info.mass_kg and stock.blank_mass_kg):
+            ratio = stock.blank_mass_kg / info.mass_kg
+            if not 0.98 <= ratio <= 2.5:
+                trace.step("STEP-рекомендация",
+                           f"масса заготовки/детали {ratio:.2f} вне диапазона 0,98–2,50; предложение отклонено")
+                stock = None
         if (stock is not None and stock.kind == "lin" and info.mass_kg
                 and stock.blank_mass_kg and stock.blank_mass_kg < 0.3 * info.mass_kg):
             trace.step("габарит", f"{stock.size_text}: заготовка легче детали, отброшено")
@@ -904,6 +921,23 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
                 trace.step("припуск", f"+{side:g} мм на сторону (+{2 * side:g} на размер): "
                            f"{raw_stock.size_text} -> {stock.size_text}")
             _fill_from_stock(result, card, stock, info)
+            if str(stock.method or "").startswith("теоретическая рекомендация"):
+                result["recommendation_confidence"] = stock_hint.get("confidence", "средняя")
+                result["recommendation_source"] = (
+                    "Анализ топологии STEP, экспортированного из открытой в фоне модели КОМПАС"
+                )
+                density_note = (
+                    " Плотность не найдена в свойствах модели; для теоретической массы "
+                    "принято 7850 кг/м³ (условная сталь)."
+                    if stock_hint.get("density_assumed") else ""
+                )
+                result["error"] = (
+                    f"Теоретический тип проката предложен анализом объёма и граней модели "
+                    f"({stock_hint.get('shape_type', 'форма')}); размер заготовки округлён "
+                    f"до сортамента. Это предположение, подтвердите у технолога.{density_note}"
+                )
+                result["_stock"] = stock
+                return result
             from core.m3d_recommendation import has_explicit_material
             if not has_explicit_material(info.material, info.material_mark):
                 result["status"] = "⚠ рекомендация: материал не задан"
@@ -932,13 +966,10 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
             result["_stock"] = raw_stock
             return result
 
-        mat_show = re.sub(r"\s*;\s*", "/ ", card["material"])
-        result["new_sortament"] = mat_show
-        result["zagotovka_full"] = mat_show
-        result["drawing_sortament"] = ""
-        result["status"] = "⚠ нет длины"
-        result["error"] = "Размер заготовки по модели однозначно не определён"
-        result["source"] = "M3D"
+        # A material grade is not a stock assortment. Never put it in the
+        # blank/sortament column when the model does not identify a stock type.
+        from core.m3d_recommendation import mark_stock_unresolved
+        mark_stock_unresolved(result)
 
     except Exception as e:
         result["status"] = "❌ ошибка"
@@ -1079,12 +1110,13 @@ def _cdw_fallback(m3d_path: str, row: dict) -> dict:
     return row
 
 
-def process_files(path: str, use_ai: bool = False, body=None, bodies=None) -> list:
+def process_files(path: str, use_ai: bool = False, body=None, bodies=None, stock_hint=None) -> list:
     """Строки таблицы для одного файла. Модель с исполнениями (-01, -02)
     даёт строку на каждое исполнение, остальные файлы одну строку."""
     if _source_kind(path) != "m3d":
         return [process_one_file(path, use_ai)]
-    rows = [_cdw_fallback(path, r) for r in _process_m3d_rows(path, use_ai, body, bodies)]
+    rows = [_cdw_fallback(path, r) for r in
+            _process_m3d_rows(path, use_ai, body, bodies, stock_hint)]
     if use_ai:
         rows = [_ai_review(path, r) for r in rows]
     return rows
@@ -1125,7 +1157,7 @@ def _ai_review(path: str, row: dict) -> dict:
     return row
 
 
-def _process_m3d_rows(path: str, use_ai: bool = False, body=None, bodies=None) -> list:
+def _process_m3d_rows(path: str, use_ai: bool = False, body=None, bodies=None, stock_hint=None) -> list:
     try:
         from core.m3d_reader import embodiments
         embs = embodiments(path)
@@ -1136,7 +1168,8 @@ def _process_m3d_rows(path: str, use_ai: bool = False, body=None, bodies=None) -
     if bodies and len(bodies) == 1 and bodies[0].get("mass_g"):
         one_mass = bodies[0]["mass_g"] / 1000.0
     if not embs:
-        return [_process_file(path, use_ai, body=body, kmass=one_mass)[0]]
+        return [_process_file(path, use_ai, body=body, kmass=one_mass,
+                              stock_hint=stock_hint)[0]]
     from core import m3d_stock
     # у каждого исполнения свой габарит: КОМПАС переключает исполнения и отдаёт размер каждого
     picks = m3d_stock.match_kompas(embs, bodies)
@@ -1145,7 +1178,18 @@ def _process_m3d_rows(path: str, use_ai: bool = False, body=None, bodies=None) -
     rows, base = [], None
     for k, emb in enumerate(embs):
         pk = picks.get(k) or {}
-        r, st = _process_file(path, use_ai, emb=emb, base=base, body=pk.get("dims"), kmass=pk.get("mass_kg"))
+        # A STEP export describes the active KOMPAS embodiment. For multiple
+        # variants, reuse it only where the measured three-axis envelope agrees.
+        variant_hint = None
+        hint_dims = stock_hint.get("dims") if isinstance(stock_hint, dict) else None
+        body_dims = pk.get("dims")
+        if stock_hint and (len(embs) == 1 or (hint_dims and body_dims and
+                len(hint_dims) == len(body_dims) == 3 and
+                all(abs(float(a) - float(b)) <= 0.5
+                    for a, b in zip(sorted(hint_dims), sorted(body_dims))))):
+            variant_hint = stock_hint
+        r, st = _process_file(path, use_ai, emb=emb, base=base, body=pk.get("dims"),
+                              kmass=pk.get("mass_kg"), stock_hint=variant_hint)
         if k == 0 and st is not None and st.kind == "lin":
             base = st
         rows.append(r)
@@ -1159,7 +1203,8 @@ def _show_sortament(r: dict) -> bool:
                                    and bool(r.get("zagotovka_full")))
 
 
-def _process_file(path: str, use_ai: bool = False, emb: dict = None, base=None, body=None, kmass=None):
+def _process_file(path: str, use_ai: bool = False, emb: dict = None, base=None, body=None,
+                  kmass=None, stock_hint=None):
     kind = _source_kind(path)
     trace.begin(path)
     trace.step("начало", f"тип {kind}, ИИ {'вкл' if use_ai else 'выкл'}")
@@ -1168,7 +1213,8 @@ def _process_file(path: str, use_ai: bool = False, emb: dict = None, base=None, 
     elif kind == "m3d":
         # У .m3d нет ИИ-добора: там нет ни текста чертежа, ни картинки,
         # чтобы модели было на чём угадывать — только структурные свойства.
-        result = process_one_m3d(path, emb=emb, base=base, body=body, kmass=kmass)
+        result = process_one_m3d(path, emb=emb, base=base, body=body, kmass=kmass,
+                                 stock_hint=stock_hint)
     else:
         result = process_one_pdf_with_ai(path) if use_ai else process_one_pdf(path)
 
@@ -1353,7 +1399,8 @@ def export_to_excel(results: list, save_path: str) -> None:
         else:
             fill = err_fill
 
-        sortament = r.get("new_sortament", "") if _show_sortament(r) else r.get("error", "")
+        sortament = ("" if r.get("status") == "⚠ сортамент не определён" else
+                     r.get("new_sortament", "") if _show_sortament(r) else r.get("error", ""))
 
         values = {
             "A": i,

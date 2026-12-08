@@ -4,6 +4,7 @@ from core.m3d_recommendation import (
     exact_etalon_recommendation,
     explicit_material_mark,
     has_explicit_material,
+    mark_stock_unresolved,
     recommendation_summary,
 )
 
@@ -113,6 +114,28 @@ def test_kompas_tab_summary_separates_proposal_material_confidence_and_source():
 
 def test_kompas_tab_does_not_render_empty_recommendation_as_a_fact():
     assert recommendation_summary({"new_sortament": "Круг 40"}) == ""
+
+
+def test_unresolved_stock_keeps_material_out_of_blank_column_and_export():
+    from core.client_format import rows_for_client
+
+    row = {
+        "drawing_no": "181126.99.01.101", "part_name": "Балка",
+        "material": "Сталь С255 ГОСТ 27772-2015",
+        "new_sortament": "Сталь С255 ГОСТ 27772-2015",
+        "zagotovka_full": "Сталь С255 ГОСТ 27772-2015",
+        "stock_size": "", "stock_mass_kg": "", "clean_mass_kg": "588,658",
+    }
+    mark_stock_unresolved(row)
+    exported = rows_for_client([row])[0]
+    assert row["material"] == "Сталь С255 ГОСТ 27772-2015"
+    assert row["new_sortament"] == row["zagotovka_full"] == ""
+    assert row["stock_size"] == row["stock_mass_kg"] == ""
+    assert exported[3] == ""
+    assert exported[4] == ""
+    assert exported[5] == ""
+    assert exported[6] == "588,658"
+    assert "габаритной коробке" in row["error"]
 
 
 def test_live_kompas_result_keeps_exact_etalon_as_unconfirmed_proposal():

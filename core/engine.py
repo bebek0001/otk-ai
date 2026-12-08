@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from typing import Optional, List, Tuple
 import threading
 
-from openai import OpenAI
 from pathlib import Path
 from core import logger
 
@@ -258,6 +257,7 @@ class CalcResult:
 def ai_ask(prompt: str, model: str = "gpt-4o-mini") -> str:
     logger.info(f"Запрос к OpenAI (модель={model}), длина промпта: {len(prompt)} символов")
     try:
+        from openai import OpenAI
         client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
         resp = client.chat.completions.create(
             model=model,
