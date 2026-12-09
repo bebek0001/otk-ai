@@ -211,6 +211,11 @@ class Sidebar(ctk.CTkFrame):
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
+        try:
+            from tkinterdnd2 import TkinterDnD
+            TkinterDnD._require(self)
+        except Exception as e:                                  # noqa: BLE001
+            logger.info(f"Drag-and-drop отключён: {e}")
         thread_bridge.install(self)
         try:
             from core import version

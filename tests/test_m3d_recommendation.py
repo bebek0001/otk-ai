@@ -1,149 +1,128 @@
 from types import SimpleNamespace
 
-from core.m3d_recommendation import (
-    exact_etalon_recommendation,
-    explicit_material_mark,
-    has_explicit_material,
-    mark_stock_unresolved,
-    recommendation_summary,
-)
+from core import step_reader
 
 
-def _info(**changes):
-    values = {
-        "drawing_no": "123.45.67.890",
-        "material": "",
-        "material_mark": "",
-    }
-    values.update(changes)
-    return SimpleNamespace(**values)
+def test_step_reader_marks_default_density_conditional():
+    # Без плотности используется явно условная плотность стали.
+    assert step_reader._effective_density(None) == (7850.0, True)
+    assert step_reader._effective_density(2700) == (2700.0, False)
 
 
-def _etalon(**changes):
-    values = {
-        "drawing_no": "123.45.67.890",
-        "result_line": "Круг 40 ГОСТ2590-2006;\nL=120;\nМасса заготовки, кг: 1,20",
-        "material_mark": "Сталь45",
-        "material_gost": "ГОСТ1050-2013",
-    }
-    values.update(changes)
-    return values
+def test_step_geometry_classifier_handles_basic_shapes_and_keeps_profiles_generic():
+    circle = {"cylinders": [{"r": 25.0, "axis": (0.0, 0.0, 1.0)}]}
+    kind, _, _ = step_reader._detect_shape_type(50, 50, 100, circle, 196350)
+    assert kind == "Круг"
+
+    tube = {"cylinders": [
+        {"r": 25.0, "axis": (0.0, 0.0, 1.0)},
+        {"r": 20.0, "axis": (0.0, 0.0, 1.0)},
+    ]}
+    kind, _, _ = step_reader._detect_shape_type(50, 50, 100, tube, 70686)
+    assert kind == "Труба"
+
+    kind, _, _ = step_reader._detect_shape_type(200, 100, 5, {"cylinders": []}, 100000)
+    assert kind == "Лист"
+    kind, _, _ = step_reader._detect_shape_type(20, 20, 100, {"cylinders": []}, 40000)
+    assert kind == "Квадрат"
+
+    # Открытые профили без анализа их поперечного контура не называют
+    # двутавром/швеллером/уголком по одним габаритам.
+    kind, _, _ = step_reader._detect_shape_type(100, 50, 1000, {"cylinders": []}, 1_000_000)
+    assert kind == "Профиль"
 
 
-def test_exact_drawing_match_returns_reviewable_stock_and_material():
-    got = exact_etalon_recommendation(_info(), _etalon())
-    assert got["available"] is True
-    assert got["confidence"] == "высокая"
-    assert got["stock"] == "Круг 40 ГОСТ2590-2006"
-    assert got["stock_size"] == "L=120"
-    assert got["material"] == "Сталь45 ГОСТ1050-2013"
-    assert "подтвердите у технолога" in got["reason"]
+def test_missing_material_reaches_step_recommendation(monkeypatch, tmp_path):
+    from ui.screens import batch_tool as bt
+    from core import m3d_reader, m3d_stock
+
+    info = SimpleNamespace(
+        drawing_no="A.1", part_name="Пластина", material="", mass_kg=1.0,
+        density=None, protocol="M3D properties",
+    )
+    monkeypatch.setattr(m3d_reader, "read_m3d", lambda _path: info)
+    monkeypatch.setattr(m3d_stock, "read_stock", lambda *a: None)
+    monkeypatch.setattr(bt.drawing_db, "lookup_by_drawing_no_readonly", lambda _no: None)
+    called = []
+
+    def recommend(path, actual_info, result):
+        called.append((path, actual_info))
+        result.update(status="⚠ проверить", source="M3D+STEP", requires_confirmation=True)
+        return True
+
+    monkeypatch.setattr(bt, "_m3d_step_recommendation", recommend)
+    result = bt.process_one_m3d(str(tmp_path / "part.m3d"))
+    assert called and result["source"] == "M3D+STEP"
+    assert result["requires_confirmation"] is True
 
 
-def test_no_exact_identity_does_not_propose_material_from_geometry():
-    got = exact_etalon_recommendation(_info(), _etalon(drawing_no="other"))
-    assert got["available"] is False
-    assert got["material"] == ""
-    assert "габаритная коробка" in got["reason"]
+def test_missing_sortament_with_material_reaches_step_recommendation(monkeypatch, tmp_path):
+    from ui.screens import batch_tool as bt
+    from core import m3d_reader, m3d_stock
+
+    info = SimpleNamespace(
+        drawing_no="A.2", part_name="Кронштейн", material="Ст3 ГОСТ 380-2005",
+        mass_kg=1.0, density=7850, protocol="M3D properties",
+    )
+    monkeypatch.setattr(m3d_reader, "read_m3d", lambda _path: info)
+    monkeypatch.setattr(bt.drawing_db, "lookup_by_drawing_no_readonly", lambda _no: None)
+    monkeypatch.setattr(m3d_stock, "read_stock", lambda *a: None)
+    called = []
+
+    def recommend(path, actual_info, result):
+        called.append(path)
+        result.update(status="⚠ проверить", source="M3D+STEP", requires_confirmation=True)
+        return True
+
+    monkeypatch.setattr(bt, "_m3d_step_recommendation", recommend)
+    result = bt.process_one_m3d(str(tmp_path / "part.m3d"))
+    assert called and result["source"] == "M3D+STEP"
 
 
-def test_etalon_without_material_does_not_claim_to_recommend_one():
-    etalon = _etalon(material_mark="", material_gost="")
-    got = exact_etalon_recommendation(_info(), etalon)
-    assert got["available"] is True
-    assert got["stock"]
-    assert got["material"] == ""
-    assert "сортамент" in got["reason"]
-    assert "материал" not in got["reason"]
+def test_exact_drawing_match_precedes_step(monkeypatch, tmp_path):
+    from ui.screens import batch_tool as bt
+    from core import m3d_reader
 
-
-def test_conflicting_model_sortament_stops_database_recommendation():
-    info = _info(material="Лист 10 ГОСТ19903-2015", material_mark="Сталь45")
-    got = exact_etalon_recommendation(info, _etalon())
-    assert got["available"] is False
-    assert "расходится с сортаментом" in got["reason"]
-
-
-def test_stock_label_is_not_mistaken_for_material_when_model_has_both():
-    info = _info(material="Круг 40 ГОСТ2590-2006;Ст3пс ГОСТ14637-89",
-                 material_mark="Круг 40")
-    got = exact_etalon_recommendation(info, _etalon(material_mark="Ст3пс"))
-    assert got["available"] is False
-    assert "указаны в модели" in got["reason"]
-
-
-def test_material_detection_does_not_mistake_stock_for_material():
-    assert explicit_material_mark("Круг 40 ГОСТ2590-2006") == ""
-    assert not has_explicit_material("Лист 4 ГОСТ19903-2015")
-    assert has_explicit_material("Лист 4 ГОСТ19903-2015;Ст3пс ГОСТ14637-89")
-    assert explicit_material_mark("Лист 4 ГОСТ19903-2015;Ст3пс ГОСТ14637-89").startswith("Ст3")
-
-
-def test_recommendation_is_exported_as_a_proposal_with_explanation():
-    from core.client_format import rows_for_client
-
-    row = {
-        "drawing_no": "1.2.3", "part_name": "Деталь",
-        "status": "⚠ рекомендация: подтвердить", "source": "M3D+эталон (рекомендация)",
-        "new_sortament": "Круг 40 ГОСТ2590-2006", "stock_size": "L=120",
-        "stock_mass_kg": "1,2", "clean_mass_kg": "0,9",
-        "error": "Высокая уверенность по точному эталону; требуется подтверждение.",
-    }
-    exported = rows_for_client([row])[0]
-    assert exported[3] == "Круг 40 ГОСТ 2590-2006"
-    assert exported[4] == "Круг 40, L=120"
-    assert "требуется подтверждение" in exported[-1]
-
-
-def test_kompas_tab_summary_separates_proposal_material_confidence_and_source():
-    summary = recommendation_summary({
-        "new_sortament": "Круг 40 ГОСТ2590-2006",
-        "stock_size": "L=120",
-        "recommended_material": "Сталь 45 ГОСТ1050-2013",
-        "recommendation_confidence": "высокая",
-        "recommendation_source": "Точный эталон по обозначению 123.45.67.890",
-        "error": "Сверьте ревизию и подтвердите у технолога.",
+    info = SimpleNamespace(
+        drawing_no="EXACT.1", part_name="Втулка", material="", mass_kg=1.0,
+        density=None, protocol="M3D properties",
+    )
+    monkeypatch.setattr(m3d_reader, "read_m3d", lambda _path: info)
+    monkeypatch.setattr(bt.drawing_db, "lookup_by_drawing_no_readonly", lambda no: {
+        "drawing_no": no, "result_line": "Круг 20 ГОСТ 2590-2006;\nL=100;\nМасса заготовки, кг: 0,25"
     })
-    assert summary.startswith("Предварительная рекомендация (требует подтверждения)")
-    assert "сортамент: Круг 40" in summary
-    assert "кандидат материала: Сталь 45" in summary
-    assert "уверенность: высокая" in summary
-    assert "источник: Точный эталон" in summary
-    assert "Сверьте ревизию" in summary
+    monkeypatch.setattr(bt, "_m3d_step_recommendation", lambda *_: (_ for _ in ()).throw(AssertionError("STEP should not run")))
+    result = bt.process_one_m3d(str(tmp_path / "part.m3d"))
+    assert result["source"] == "M3D+база"
+    assert result["stock_size"] == "L=100"
 
 
-def test_kompas_tab_does_not_render_empty_recommendation_as_a_fact():
-    assert recommendation_summary({"new_sortament": "Круг 40"}) == ""
+def test_readonly_exact_lookup_does_not_change_base(monkeypatch, tmp_path):
+    import json
+    from core import drawing_db
+
+    path = tmp_path / "drawing_db.json"
+    original = json.dumps([{"drawing_no": "AB.1", "result_line": "stock"}], ensure_ascii=False)
+    path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(drawing_db, "DB_PATH", str(path))
+    assert drawing_db.lookup_by_drawing_no_readonly(" ab.1 ")["result_line"] == "stock"
+    assert path.read_text(encoding="utf-8") == original
 
 
-def test_unresolved_stock_keeps_material_out_of_blank_column_and_export():
-    from core.client_format import rows_for_client
+def test_step_export_command_is_part_of_worker_protocol():
+    from integrations.kompas import worker
 
-    row = {
-        "drawing_no": "181126.99.01.101", "part_name": "Балка",
-        "material": "Сталь С255 ГОСТ 27772-2015",
-        "new_sortament": "Сталь С255 ГОСТ 27772-2015",
-        "zagotovka_full": "Сталь С255 ГОСТ 27772-2015",
-        "stock_size": "", "stock_mass_kg": "", "clean_mass_kg": "588,658",
-    }
-    mark_stock_unresolved(row)
-    exported = rows_for_client([row])[0]
-    assert row["material"] == "Сталь С255 ГОСТ 27772-2015"
-    assert row["new_sortament"] == row["zagotovka_full"] == ""
-    assert row["stock_size"] == row["stock_mass_kg"] == ""
-    assert exported[3] == ""
-    assert exported[4] == ""
-    assert exported[5] == ""
-    assert exported[6] == "588,658"
-    assert "габаритной коробке" in row["error"]
+    # Serve-level protocol routes the new operation; COM itself is validated
+    # separately on Windows with an installed KOMPAS-3D.
+    import io
+    import json
 
-
-def test_live_kompas_result_keeps_exact_etalon_as_unconfirmed_proposal():
-    from integrations.kompas.adapter import KompasReadResult, _apply_etalon_recommendation
-
-    result = KompasReadResult(ok=True, status="ОК", source="КОМПАС(live)+база")
-    _apply_etalon_recommendation(result, "123.45.67.890", "", _etalon())
-    assert result.status == "⚠ рекомендация: подтвердить"
-    assert result.source.endswith("(рекомендация)")
-    assert result.recommendation["available"] is True
-    assert result.recommendation["material"] == "Сталь45 ГОСТ1050-2013"
+    seen = []
+    inp = io.StringIO('{"id":1,"cmd":"step"}\n{"id":2,"cmd":"quit"}\n')
+    out = io.StringIO()
+    worker.serve(inp, out, {
+        "step": lambda req: seen.append(req["cmd"]) or {"ok": True},
+        "quit": lambda _req: {},
+    })
+    assert seen == ["step"]
+    assert json.loads(out.getvalue().splitlines()[0])["ok"] is True

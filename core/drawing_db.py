@@ -286,6 +286,40 @@ def lookup_by_drawing_no(drawing_no: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def lookup_by_drawing_no_readonly(drawing_no: str) -> Optional[Dict[str, Any]]:
+    """Точное чтение из текущей базы без установки seed и любых записей на диск.
+
+    Используется M3D-обработкой: обнаружение эталона не должно менять входную
+    базу при автоматическом анализе модели.
+    """
+    key = _normalize_drawing_no(drawing_no)
+    if not key:
+        return None
+    try:
+        with open(DB_PATH, "r", encoding="utf-8") as f:
+            records = json.load(f)
+        if not isinstance(records, list):
+            return None
+        for record in records:
+            if isinstance(record, dict) and _normalize_drawing_no(record.get("drawing_no", "")) == key:
+                logger.info(f"База (только чтение): точное совпадение '{drawing_no}'")
+                return record
+    except (OSError, ValueError, TypeError) as e:
+        logger.warn(f"База (только чтение): точное совпадение недоступно: {e}")
+    return None
+
+
+def get_all_etalons_readonly() -> List[Dict[str, Any]]:
+    """Returns current user records without seed installation or disk writes."""
+    try:
+        with open(DB_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+    except (OSError, ValueError, TypeError) as e:
+        logger.warn(f"База (только чтение): записи недоступны: {e}")
+        return []
+
+
 def lookup_etalon(pdf_text: str, part_name: str = "") -> Optional[Dict[str, Any]]:
     """
     Главная функция поиска: сначала по хэшу, потом по номеру чертежа.

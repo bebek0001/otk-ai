@@ -114,6 +114,10 @@ class KompasWorker:
     def body(self, path: str) -> dict:
         return self.request("body", path=path)
 
+    def step(self, path: str, out_path: str) -> dict:
+        """Экспортирует M3D в STEP во временный файл отдельным процессом КОМПАС."""
+        return self.request("step", path=path, out_path=out_path)
+
     def close(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             try:

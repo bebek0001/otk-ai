@@ -103,3 +103,40 @@ def close_case(case_id: str, stock_type: str) -> None:
 
 def open_cases() -> List[Dict[str, Any]]:
     return [r for r in load_cases() if r.get("status") == "open"]
+
+
+# ---------- отдельная база утверждённых мультимодальных решений ----------
+
+def load_technologist_solutions() -> List[Dict[str, Any]]:
+    """Только явно подтверждённые в интерфейсе записи технолога."""
+    return _load("technologist_solutions.json")
+
+
+def add_technologist_solution(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Записывает подтверждённое решение и сохраняет версии исправлений."""
+    if not isinstance(record, dict) or not record.get("recommendation"):
+        raise ValueError("Для сохранения необходимо полное подтверждённое решение")
+    items = load_technologist_solutions()
+    drawing_no = str(record.get("drawing_number") or "").strip().casefold()
+    previous = next((r for r in items if drawing_no and
+                     str(r.get("drawing_number") or "").strip().casefold() == drawing_no), None)
+    revision = {
+        "id": uuid.uuid4().hex[:12], "saved_at": datetime.now().isoformat(timespec="seconds"),
+        "recommendation": record["recommendation"],
+        "source_file": record.get("source_file", ""),
+        "geometry": record.get("geometry", {}),
+        "image_sources": record.get("image_sources", []),
+        "provider": record.get("provider", ""), "status": "confirmed_by_technologist",
+    }
+    if previous is not None:
+        previous.setdefault("history", []).append({
+            "saved_at": previous.get("saved_at"), "recommendation": previous.get("recommendation"),
+        })
+        previous.update(revision)
+        saved = previous
+    else:
+        saved = {"drawing_number": record.get("drawing_number"), "part_name": record.get("part_name"),
+                 "material_mark": record.get("material_mark"), "history": [], **revision}
+        items.append(saved)
+    _save("technologist_solutions.json", items)
+    return saved

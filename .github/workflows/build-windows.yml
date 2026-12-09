@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - test/m3d-sortament-recommendation-windows
+      - codex/m3d-ai-assistant-batch
   workflow_dispatch:
 
 jobs:

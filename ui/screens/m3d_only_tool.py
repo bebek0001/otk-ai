@@ -2,7 +2,9 @@
 """
 ui/screens/m3d_only_tool.py — вкладка «М3D инструмент».
 
-Только .m3d/.a3d, без STEP и без КОМПАС. Показывает:
+Открывает .m3d/.a3d и показывает свойства. Для расчёта заготовки пакетный
+обработчик при необходимости может вызвать фоновый КОМПАС и временный STEP.
+Показывает:
   • свойства из файла (обозначение, материал, масса, литера и т.д.) и сырой дамп;
   • картинку детали (готовый 3D-вид, который КОМПАС кладёт в сам файл);
   • блок «Как в таблице»: те же строки и значения, что программа собирает в
@@ -48,13 +50,7 @@ def format_rows(rows: list) -> str:
             f"  Размер: {r.get('stock_size') or '—'}    "
             f"Масса заг.: {r.get('stock_mass_kg') or '—'} кг    "
             f"Масса чист.: {r.get('clean_mass_kg') or '—'} кг\n"
-            f"  Источник: {r.get('source') or '—'}    Статус: {r.get('status') or '—'}"
-            + (f"\n  Уверенность: {r['recommendation_confidence']}"
-               if r.get("recommendation_confidence") else "")
-            + (f"\n  Источник рекомендации: {r['recommendation_source']}"
-               if r.get("recommendation_source") else "")
-            + (f"\n  Кандидат материала: {r['recommended_material']}"
-               if r.get("recommended_material") else "")
+            f"  Источник: {r.get('source') or '—'}"
             + (f"    Замечание: {r['error']}" if r.get("error") else ""))
     return "\n\n".join(out) if out else "Нет данных"
 
@@ -81,11 +77,11 @@ class M3DOnlyToolScreen(ctk.CTkFrame):
 
         ctk.CTkLabel(
             top,
-            text="Только .m3d/.a3d, без STEP и без КОМПАСа. Показывает свойства "
+            text="Показывает свойства "
                  "из файла, картинку детали и те же значения, которые попадут "
                  "в таблицу пакетной обработки (заготовка, размер, массы). "
-                 "Размер заготовки читается из содержимого модели; если "
-                 "правила его не нашли, можно проверить через ИИ.",
+                 "Если материала или сортамента нет, на Windows пакетный расчёт "
+                 "может использовать фоновый экспорт STEP; результат требует проверки.",
             text_color=("gray50", "#777777"), font=ctk.CTkFont(size=11),
             anchor="w", justify="left", wraplength=900,
         ).grid(row=1, column=0, columnspan=3, sticky="w", padx=16, pady=(0, 8))

@@ -36,6 +36,11 @@ DENSITY = {
 DEFAULT_DENSITY = 7850.0
 
 
+def _effective_density(density: Optional[float]) -> Tuple[float, bool]:
+    """Returns density and whether it is an explicitly conditional default."""
+    return (DEFAULT_DENSITY, True) if density is None else (float(density), False)
+
+
 def ocp_available() -> tuple:
     """
     Проверяет, установлена ли библиотека OpenCASCADE (cadquery-ocp),
@@ -85,6 +90,7 @@ class StepModel:
 
     material_mark: Optional[str] = None   # НЕ извлекается из STEP (теряется)
     density_used: float = DEFAULT_DENSITY
+    density_is_assumed: bool = False
 
     protocol: str = ""
 
@@ -288,11 +294,13 @@ def _detect_shape_type(dx: float, dy: float, dz: float, faces: Dict[str, Any],
     return "?", f"{Lmax:.0f}х{Wmid:.0f}х{Tmin:.0f} (заполненность {fill*100:.0f}%)", bbox_vol
 
 
-def read_step(path: str, density: float = DEFAULT_DENSITY) -> Optional[StepModel]:
+def read_step(path: str, density: Optional[float] = None) -> Optional[StepModel]:
     """
     Читает STEP-файл и возвращает StepModel со всей геометрией.
-    density — плотность материала (кг/м³), по умолчанию сталь 7850.
+    density — плотность материала (кг/м³). Если не задана, используется
+    условная плотность 7850 кг/м³; материал по геометрии не определяется.
     """
+    density, density_is_assumed = _effective_density(density)
     if not path or not os.path.exists(path):
         logger.warn(f"STEP: файл не найден: {path}")
         return None
@@ -369,6 +377,7 @@ def read_step(path: str, density: float = DEFAULT_DENSITY) -> Optional[StepModel
         stock_size_hint=size_hint,
         material_mark=None,     # STEP от КОМПАС не несёт материал
         density_used=density,
+        density_is_assumed=density_is_assumed,
     )
 
     prot = [
@@ -381,7 +390,7 @@ def read_step(path: str, density: float = DEFAULT_DENSITY) -> Optional[StepModel
         f"- Объём детали: {volume/1000:.2f} см³",
         f"- Габаритный объём (коробка): {bbox_vol/1000:.2f} см³",
         f"- Объём заготовки ({shape_type}): {blank_vol/1000:.2f} см³",
-        f"- Плотность: {density} кг/м³",
+        f"- Плотность: {density} кг/м³" + (" (условная, материал не определён)" if density_is_assumed else ""),
         f"- Масса заготовки (габарит): {m.mass_blank_kg:.3f} кг",
         f"- Масса чистовая (деталь): {m.mass_part_kg:.3f} кг",
         f"- Грани: плоских {m.n_planar}, цилиндрических {m.n_cylindrical}, прочих {m.n_other}",

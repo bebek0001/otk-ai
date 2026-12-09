@@ -38,8 +38,44 @@ def _handlers() -> Dict[str, Callable[[dict], dict]]:
         r = ses.body(req["path"])
         return {"dims": list(r.dims) if r.dims else None, "error": r.error,
                 "attempts": r.attempts, "exact": bool(r.exact),
-                "stock_hint": r.stock_hint,
                 "embs": [dict(e, dims=list(e["dims"]) if e.get("dims") else None) for e in r.embs]}
+
+    def step(req: dict) -> dict:
+        """Экспортирует копию открываемой модели в STEP без сохранения исходника."""
+        import shutil
+        import tempfile
+        from .step_export import export_doc_to_step
+
+        source = os.path.abspath(req["path"])
+        target = os.path.abspath(req["out_path"])
+        with tempfile.TemporaryDirectory(prefix="otk_m3d_") as td:
+            copied = os.path.join(td, os.path.basename(source))
+            shutil.copy2(source, copied)
+            doc = None
+            attempts = []
+            try:
+                app = state["session"].app if state["session"] is not None else None
+                if app is None:
+                    ses = kb.KompasSession().__enter__()
+                    state["session"] = ses
+                    app = ses.app
+                if app is None:
+                    return {"error": state["session"].error or "КОМПАС не запустился"}
+                try:
+                    doc = app.Documents.Open(copied, False, True)
+                except Exception:
+                    doc = app.Documents.Open(copied)
+                if doc is None:
+                    return {"error": "КОМПАС не открыл временную копию модели"}
+                ok, attempts = export_doc_to_step(app, doc, target)
+                return {"ok": ok, "path": target if ok else "", "attempts": attempts,
+                        "error": "" if ok else "Не удалось экспортировать модель в STEP"}
+            finally:
+                if doc is not None:
+                    try:
+                        doc.Close(0)
+                    except Exception:
+                        pass
 
     def close(_req: dict) -> dict:
         ses = state["session"]
@@ -48,7 +84,7 @@ def _handlers() -> Dict[str, Callable[[dict], dict]]:
             state["session"] = None
         return {}
 
-    return {"detect": detect, "body": body, "quit": close}
+    return {"detect": detect, "body": body, "step": step, "quit": close}
 
 
 def serve(inp: IO[str], out: IO[str], handlers: Dict[str, Callable[[dict], dict]]) -> None:
