@@ -19,7 +19,7 @@ FAKE = textwrap.dedent('''
                 import os; os._exit(3)            # как нарушение доступа в COM
             if p == "hang":
                 time.sleep(60)
-            print("посторонний вывод", flush=True)  # не JSON: клиент должен пропустить
+            print("noise line", flush=True)  # не JSON: клиент должен пропустить
             print(json.dumps({"id": r["id"], "dims": [120, 5, 230], "error": "", "attempts": []}), flush=True)
         else:
             print(json.dumps({"id": r["id"], "installed": True}), flush=True)
