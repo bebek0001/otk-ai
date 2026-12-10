@@ -5,6 +5,7 @@ on:
     branches:
       - test/m3d-sortament-recommendation-windows
       - fix/m3d-stock-hint-batch-results
+      - fix/kompas22-step-gabarit
   workflow_dispatch:
 
 jobs:
