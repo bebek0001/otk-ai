@@ -322,6 +322,9 @@ def test_step_export_uses_api5_queryinterface_and_additional_format(tmp_path, mo
     class Params:
         format = None
 
+        def Init(self):
+            return True
+
     class Doc3D:
         def AdditionFormatParam(self):
             return Params()
@@ -386,4 +389,52 @@ def test_measure_prefers_api5_document_and_part(tmp_path, monkeypatch):
 
     assert result.dims == (80.0, 8.0, 80.0)
     assert any("API5 ksDocument3D.GetPart(-1) -> успех" in a for a in result.attempts)
+    assert source.read_bytes() == b"untouched"
+
+
+def test_measure_api5_opens_native_document_and_closes_without_saving(tmp_path, monkeypatch):
+    from integrations.kompas import batch as kb, step_export
+
+    class Part:
+        Marking = "A-01"
+        Mass = 1200.0
+
+    class Doc7:
+        TopPart = Part()
+
+    class Doc5:
+        closed = False
+
+        def Open(self, path, invisible):
+            assert path.endswith("part.m3d") and invisible is True
+            return True
+
+        def GetPart(self, part_type):
+            assert part_type == -1
+            return Part()
+
+        def close(self):
+            self.closed = True
+
+    doc5 = Doc5()
+
+    class App5:
+        def Document3D(self):
+            return doc5
+
+        def TransferInterface(self, obj, api_type, object_type):
+            assert obj is doc5 and api_type == 2 and object_type == 103
+            return Doc7()
+
+    source = tmp_path / "part.m3d"
+    source.write_bytes(b"untouched")
+    monkeypatch.setattr(kb, "read_body", lambda part, attempts: ((80.0, 8.0, 80.0), True))
+    monkeypatch.setattr(kb, "read_embodiments", lambda doc, attempts: [])
+    monkeypatch.setattr(step_export, "export_doc_to_step", lambda app, doc, path: (False, ["fake export failure"]))
+
+    result = kb.measure(App5(), str(source), api5=True)
+
+    assert result.dims == (80.0, 8.0, 80.0)
+    assert result.embs[0]["marking"] == "A-01"
+    assert doc5.closed is True
     assert source.read_bytes() == b"untouched"

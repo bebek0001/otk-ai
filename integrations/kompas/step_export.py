@@ -71,6 +71,11 @@ def export_doc_to_step(app, doc, out_path: str):
         params = doc5.AdditionFormatParam()
         if params is None:
             raise RuntimeError("КОМПАС не вернул AdditionFormatParam")
+        # API5 documents expose Init on ksAdditionFormatParam; initialize the
+        # conversion options before selecting STEP AP203.
+        init = getattr(params, "Init", None)
+        if callable(init):
+            init()
         params.format = 3  # format_STEP, AP203
         result = doc5.SaveAsToAdditionFormat(out_path, params)
         if result and _is_step(out_path):
