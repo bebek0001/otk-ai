@@ -147,3 +147,18 @@ def test_live_kompas_result_keeps_exact_etalon_as_unconfirmed_proposal():
     assert result.source.endswith("(рекомендация)")
     assert result.recommendation["available"] is True
     assert result.recommendation["material"] == "Сталь45 ГОСТ1050-2013"
+
+
+def test_kompas_batch_process_files_accepts_stock_hint(monkeypatch, tmp_path):
+    from ui.screens import batch_tool as bt
+
+    received = {}
+    monkeypatch.setattr(
+        bt, "_process_m3d_rows",
+        lambda path, use_ai, body, bodies, stock_hint: received.update(stock_hint=stock_hint) or [],
+    )
+    rows = bt.process_files(
+        str(tmp_path / "part.m3d"), stock_hint={"shape_type": "Квадрат"}
+    )
+    assert rows == []
+    assert received["stock_hint"] == {"shape_type": "Квадрат"}
