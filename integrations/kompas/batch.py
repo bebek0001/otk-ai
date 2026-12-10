@@ -145,15 +145,15 @@ _GABARIT_CALLS: List[Tuple[str, Callable, bool]] = [
 
 
 def read_body(part, attempts: Optional[List[str]] = None) -> Tuple[Optional[Tuple[float, float, float]], bool]:
-    """(габарит, точный ли). Для KOMPAS 22 берём IPart через API5,
+    """(габарит, точный ли). Для KOMPAS 22 берём ksPart Automation через API5,
     поскольку API7 IPart7.GetGabarit появился позднее."""
     attempts = attempts if attempts is not None else []
     candidates = []
     try:
-        from .api5 import as_api5_interface
-        candidates.append(("API5 IPart", as_api5_interface(part, "IPart")))
+        from .api5 import as_api5_automation
+        candidates.append(("API5 ksPart", as_api5_automation(part, "ksPart")))
     except Exception as e:                                      # noqa: BLE001
-        attempts.append(f"API5 IPart QueryInterface -> ошибка: {str(e)[:180]}")
+        attempts.append(f"API5 ksPart Automation -> ошибка: {str(e)[:180]}")
     candidates.append(("исходный IPart", part))
 
     seen = set()
