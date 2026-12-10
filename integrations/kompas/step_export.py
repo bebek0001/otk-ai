@@ -12,7 +12,7 @@ from typing import List
 
 from core import logger
 from .connector import connect, get_active_document, is_available
-from .api5 import as_api5_interface
+from .api5 import as_api5_automation
 
 
 @dataclass
@@ -65,9 +65,9 @@ def export_doc_to_step(app, doc, out_path: str):
         pass
 
     try:
-        # IDocument3D относится к API5 typelib, поэтому CastTo(doc, "IDocument3D")
-        # от API7 объекта здесь неверен. QueryInterface делается по IID API5.
-        doc5 = as_api5_interface(doc, "IDocument3D")
+        # API5 typelib exposes ksDocument3D as an Automation wrapper; IDocument3D
+        # is a native interface name and is not generated as a Python class.
+        doc5 = as_api5_automation(doc, "ksDocument3D")
         params = doc5.AdditionFormatParam()
         if params is None:
             raise RuntimeError("КОМПАС не вернул AdditionFormatParam")
