@@ -548,16 +548,25 @@ def measure(app, path: str, explore: bool = False) -> BodyResult:
             return res
         top = None
         try:
-            from win32com.client import CastTo
-            from .adapter import _typed_module_from_running_app
-            _typed_module_from_running_app(app)
-            top = CastTo(doc, "IKompasDocument3D").TopPart
+            from .api5 import as_api5_automation
+            doc5 = as_api5_automation(doc, "ksDocument3D")
+            # pTop_Part = -1: взять верхний компонент открытой модели.
+            part_dispatch = doc5.GetPart(-1)
+            top = as_api5_automation(part_dispatch, "ksPart")
+            res.attempts.append("API5 ksDocument3D.GetPart(-1) -> успех")
         except Exception as e:                                 # noqa: BLE001
-            res.attempts.append(f"TopPart через IKompasDocument3D -> ошибка: {str(e)[:80]}")
+            res.attempts.append(f"API5 ksDocument3D.GetPart(-1) -> ошибка: {str(e)[:120]}")
             try:
-                top = doc.TopPart
+                from win32com.client import CastTo
+                from .adapter import _typed_module_from_running_app
+                _typed_module_from_running_app(app)
+                top = CastTo(doc, "IKompasDocument3D").TopPart
             except Exception as e2:                            # noqa: BLE001
-                res.attempts.append(f"doc.TopPart -> ошибка: {str(e2)[:80]}")
+                res.attempts.append(f"TopPart через IKompasDocument3D -> ошибка: {str(e2)[:80]}")
+                try:
+                    top = doc.TopPart
+                except Exception as e3:                        # noqa: BLE001
+                    res.attempts.append(f"doc.TopPart -> ошибка: {str(e3)[:80]}")
         if top is None:
             res.error = "Не удалось получить деталь из документа"
             return res
