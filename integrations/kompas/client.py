@@ -54,9 +54,13 @@ class KompasWorker:
             err = open(os.path.join(str(USER_DATA_DIR), "kompas_worker.log"), "a", encoding="utf-8")
         except Exception:                                      # noqa: BLE001
             pass
+        child_env = os.environ.copy()
+        # Протокол worker передаёт UTF-8 JSON, в том числе русские сообщения.
+        # На Windows перенаправленный stdout иначе может использовать ANSI-кодировку.
+        child_env["PYTHONIOENCODING"] = "utf-8"
         self._proc = subprocess.Popen(
             self._argv or default_argv(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=err, text=True, encoding="utf-8", bufsize=1, **kw)
+            stderr=err, text=True, encoding="utf-8", bufsize=1, env=child_env, **kw)
         q, out = self._q, self._proc.stdout
 
         def pump() -> None:
