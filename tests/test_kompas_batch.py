@@ -388,7 +388,7 @@ def test_measure_prefers_api5_document_and_part(tmp_path, monkeypatch):
     result = kb.measure(_App(doc), str(source))
 
     assert result.dims == (80.0, 8.0, 80.0)
-    assert any("API5 ksDocument3D.GetPart(-1) -> успех" in a for a in result.attempts)
+    assert any("API5 TransferInterface + GetPart(-1) -> успех" in a for a in result.attempts)
     assert source.read_bytes() == b"untouched"
 
 
