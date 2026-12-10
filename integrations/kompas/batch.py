@@ -134,11 +134,9 @@ def dims_from_gabarit(value) -> Optional[Tuple[float, float, float]]:
 #   False -> только тела детали (точный габарит: Палец 94x36x36, Платик 80x8x80);
 #   True  -> вместе со вспомогательной геометрией (плоскости, оси), лишние до 50 мм: не годится.
 _GABARIT_CALLS: List[Tuple[str, Callable, bool]] = [
-    ("GetGabarit(False, 0 x6)", lambda p: p.GetGabarit(False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), True),
-    ("GetGabarit(True, 0 x6)", lambda p: p.GetGabarit(True, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), False),
-    ("GetGabarit(False)", lambda p: p.GetGabarit(False), True),
-    ("GetGabarit(True)", lambda p: p.GetGabarit(True), False),
-    ("GetGabarit()", lambda p: p.GetGabarit(), False),
+    # IPart.GetGabarit(full, customizable, x1..z2): два BOOL + шесть out-double.
+    ("GetGabarit(False, False, 0 x6)", lambda p: p.GetGabarit(False, False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), True),
+    ("GetGabarit(True, False, 0 x6)", lambda p: p.GetGabarit(True, False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), False),
 ]
 
 
