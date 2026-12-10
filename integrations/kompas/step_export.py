@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-Экспорт 3D-документов КОМПАС в STEP через штатный API.
-Исходный документ не переименовывается и не сохраняется повторно.
+Экспорт 3D-документов КОМПАС в STEP через штатный API 5.
+Экспорт создаёт отдельный временный файл и не сохраняет исходную модель.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from typing import List
 
 from core import logger
 from .connector import connect, get_active_document, is_available
+from .api5 import as_api5_interface
 
 
 @dataclass
@@ -63,49 +64,24 @@ def export_doc_to_step(app, doc, out_path: str):
     except Exception:  # noqa: BLE001
         pass
 
-    # SDK КОМПАС 22: IDocument3D.AdditionFormatParam + SaveAsToAdditionFormat.
-    # Значение 3 — STEP AP203; параметры принадлежат временному объекту API,
-    # сам документ остаётся открытым под исходным именем.
     try:
-        from win32com.client import CastTo
-        from .adapter import _typed_module_from_running_app
-        _typed_module_from_running_app(app)
-        doc3d = CastTo(doc, "IDocument3D")
-        params = doc3d.AdditionFormatParam()
+        # IDocument3D относится к API5 typelib, поэтому CastTo(doc, "IDocument3D")
+        # от API7 объекта здесь неверен. QueryInterface делается по IID API5.
+        doc5 = as_api5_interface(doc, "IDocument3D")
+        params = doc5.AdditionFormatParam()
         if params is None:
             raise RuntimeError("КОМПАС не вернул AdditionFormatParam")
-        params.format = 3
-        result = doc3d.SaveAsToAdditionFormat(out_path, params)
+        params.format = 3  # format_STEP, AP203
+        result = doc5.SaveAsToAdditionFormat(out_path, params)
         if result and _is_step(out_path):
-            attempts.append("IDocument3D.SaveAsToAdditionFormat(STEP) -> успех")
+            attempts.append("API5 IDocument3D.SaveAsToAdditionFormat(STEP) -> успех")
             return True, attempts
         attempts.append(
-            "IDocument3D.SaveAsToAdditionFormat(STEP) -> "
-            + ("КОМПАС вернул отказ" if not result else "файл не STEP")
+            "API5 IDocument3D.SaveAsToAdditionFormat(STEP) -> "
+            + ("КОМПАС вернул отказ" if not result else "созданный файл не STEP")
         )
     except Exception as e:  # noqa: BLE001
-        attempts.append(f"IDocument3D.SaveAsToAdditionFormat(STEP) -> ошибка: {str(e)[:140]}")
-
-    # Некоторые сборки публикуют тот же API через интерфейс API7.
-    try:
-        from win32com.client import CastTo
-        from .adapter import _typed_module_from_running_app
-        _typed_module_from_running_app(app)
-        doc3d = CastTo(doc, "IKompasDocument3D")
-        params = doc3d.AdditionFormatParam()
-        if params is None:
-            raise RuntimeError("КОМПАС не вернул AdditionFormatParam")
-        params.format = 3
-        result = doc3d.SaveAsToAdditionFormat(out_path, params)
-        if result and _is_step(out_path):
-            attempts.append("IKompasDocument3D.SaveAsToAdditionFormat(STEP) -> успех")
-            return True, attempts
-        attempts.append(
-            "IKompasDocument3D.SaveAsToAdditionFormat(STEP) -> "
-            + ("КОМПАС вернул отказ" if not result else "файл не STEP")
-        )
-    except Exception as e:  # noqa: BLE001
-        attempts.append(f"IKompasDocument3D.SaveAsToAdditionFormat(STEP) -> ошибка: {str(e)[:140]}")
+        attempts.append(f"API5 IDocument3D STEP export -> ошибка: {type(e).__name__}: {str(e)[:220]}")
 
     return False, attempts
 
@@ -131,13 +107,11 @@ def export_active_to_step(out_path: str) -> StepExportResult:
     if ok:
         return StepExportResult(True, path=out_path, attempts=attempts)
 
-    logger.error(
-        "КОМПАС(live): экспорт в STEP не удался:\n" + "\n".join(attempts)
-    )
+    logger.error("КОМПАС(live): экспорт в STEP не удался:\n" + "\n".join(attempts))
     return StepExportResult(
         False,
         error=(
-            "КОМПАС не смог экспортировать активную модель в STEP штатным API. "
+            "Не удалось экспортировать модель в STEP через интерфейс API5 КОМПАСа. "
             "Технические детали — в панели разработчика и журнале kompas_batch.log."
         ),
         attempts=attempts,
