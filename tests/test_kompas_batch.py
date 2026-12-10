@@ -159,11 +159,11 @@ class _PartBodies:
 
 def test_bodies_only_gabarit_is_chosen_and_exact(monkeypatch):
     from integrations.kompas import api5
-    monkeypatch.setattr(api5, "as_api5_interface", lambda obj, name: obj)
+    monkeypatch.setattr(api5, "as_api5_automation", lambda obj, name: obj)
     att = []
     dims, exact = kb.read_body(_PartBodies(), att)
     assert dims == (80.0, 8.0, 80.0) and exact
-    assert att[0].startswith("API5 IPart.GetGabarit(False, False) -> успех")
+    assert att[0].startswith("API5 ksPart.GetGabarit(False, False) -> успех")
 
 
 def test_gabarit_with_planes_is_not_exact():
@@ -333,8 +333,8 @@ def test_step_export_uses_api5_queryinterface_and_additional_format(tmp_path, mo
             return True
 
     doc = Doc3D()
-    monkeypatch.setattr(step_export, "as_api5_interface", lambda obj, name: doc if name == "IDocument3D" else obj)
+    monkeypatch.setattr(step_export, "as_api5_automation", lambda obj, name: doc if name == "ksDocument3D" else obj)
 
     ok, attempts = step_export.export_doc_to_step(object(), object(), str(output))
     assert ok and step_export._is_step(str(output))
-    assert attempts == ["API5 IDocument3D.SaveAsToAdditionFormat(STEP) -> успех"]
+    assert attempts == ["API5 ksDocument3D.SaveAsToAdditionFormat(STEP) -> успех"]
