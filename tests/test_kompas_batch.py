@@ -333,7 +333,7 @@ def test_step_export_uses_api5_queryinterface_and_additional_format(tmp_path, mo
             return True
 
     doc = Doc3D()
-    monkeypatch.setattr(api5, "as_api5_interface", lambda obj, name: doc if name == "IDocument3D" else obj)
+    monkeypatch.setattr(step_export, "as_api5_interface", lambda obj, name: doc if name == "IDocument3D" else obj)
 
     ok, attempts = step_export.export_doc_to_step(object(), object(), str(output))
     assert ok and step_export._is_step(str(output))
