@@ -360,3 +360,30 @@ def test_api5_automation_uses_generated_class_and_existing_dispatch(monkeypatch)
     result = api5.as_api5_automation(SimpleNamespace(_oleobj_=raw), "ksPart")
     assert result == "wrapped"
     assert seen == [raw]
+
+
+def test_measure_prefers_api5_document_and_part(tmp_path, monkeypatch):
+    from integrations.kompas import api5, batch as kb, step_export
+
+    part = _PartBodies()
+
+    class Api5Document:
+        def GetPart(self, part_type):
+            assert part_type == -1  # pTop_Part
+            return part
+
+    api5_doc = Api5Document()
+    def wrap(obj, name):
+        return api5_doc if name == "ksDocument3D" else obj
+
+    monkeypatch.setattr(api5, "as_api5_automation", wrap)
+    monkeypatch.setattr(step_export, "export_doc_to_step", lambda app, doc, path: (False, ["skipped"]))
+
+    source = tmp_path / "source.m3d"
+    source.write_bytes(b"untouched")
+    doc = _Doc(_Part(True))
+    result = kb.measure(_App(doc), str(source))
+
+    assert result.dims == (80.0, 8.0, 80.0)
+    assert any("API5 ksDocument3D.GetPart(-1) -> успех" in a for a in result.attempts)
+    assert source.read_bytes() == b"untouched"
