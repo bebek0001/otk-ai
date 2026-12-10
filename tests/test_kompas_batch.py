@@ -15,10 +15,12 @@ class _Part:
         self.ok_on = ok_on
 
     def GetGabarit(self, *a):
-        key = a[0] if a else "none"
+        if len(a) != 8:
+            raise RuntimeError("ожидаются full, customizable и шесть координат")
+        key = a[0]
         if key != self.ok_on:
             raise RuntimeError("нет такого вызова")
-        return (0.0, 0.0, 0.0, 120.0, 5.0, 230.0)
+        return (True, 0.0, 0.0, 0.0, 120.0, 5.0, 230.0)
 
 
 def test_read_body_dims_tries_variants():
@@ -148,18 +150,18 @@ class _PartBodies:
     """Как КОМПАС v25: False даёт тела (80x8x80), True добавляет плоскости (80x50x80)."""
 
     def GetGabarit(self, *a):
-        if not a or len(a) < 7:
-            raise RuntimeError("Несовпадение типов")
+        if len(a) != 8:
+            raise RuntimeError("Несовпадение сигнатуры GetGabarit")
         if a[0] is False:
-            return (-40.0, -4.0, -40.0, 40.0, 4.0, 40.0)
-        return (-40.0, -25.0, -40.0, 40.0, 25.0, 40.0)
+            return (True, -40.0, -4.0, -40.0, 40.0, 4.0, 40.0)
+        return (True, -40.0, -25.0, -40.0, 40.0, 25.0, 40.0)
 
 
 def test_bodies_only_gabarit_is_chosen_and_exact():
     att = []
     dims, exact = kb.read_body(_PartBodies(), att)
     assert dims == (80.0, 8.0, 80.0) and exact
-    assert att[0].startswith("GetGabarit(False, 0 x6) -> успех")
+    assert att[0].startswith("GetGabarit(False, False, 0 x6) -> успех")
 
 
 def test_gabarit_with_planes_is_not_exact():
@@ -212,8 +214,9 @@ def test_read_embodiments_refetches_top_part(monkeypatch):
         def __init__(self, i):
             self.Marking, self.Mass, self._g = data[i]
 
-        def GetGabarit(self, exact, *a):
-            return (True,) + self._g if exact is False else (True,) + (0,) * 6
+        def GetGabarit(self, full, customizable, *a):
+            assert len(a) == 6
+            return (True,) + self._g if full is False else (True,) + (0,) * 6
 
     class Doc3D:
         @property
@@ -307,3 +310,39 @@ def test_with_allowance_sheet_and_bar():
     out = ms.with_allowance(bar, 5)
     assert out.l_mm == 104.0 and abs(out.blank_mass_kg - 0.75 * 104 / 94) < 1e-5 and out.section == "Круг 36"
     assert ms.with_allowance(bar, 0) is bar and ms.with_allowance(None, 5) is None
+
+
+
+def test_step_export_uses_idocument3d_additional_format(tmp_path, monkeypatch):
+    import sys
+    import types
+    from integrations.kompas import step_export
+    from integrations.kompas import adapter
+
+    output = tmp_path / "model.step"
+
+    class Params:
+        format = None
+
+    class Doc3D:
+        def AdditionFormatParam(self):
+            return Params()
+
+        def SaveAsToAdditionFormat(self, path, params):
+            assert params.format == 3
+            with open(path, "wb") as stream:
+                stream.write(b"ISO-10303-21;\nHEADER;\nENDSEC;\n")
+            return True
+
+    doc = Doc3D()
+    client = types.ModuleType("win32com.client")
+    client.CastTo = lambda obj, iface: doc if iface == "IDocument3D" else (_ for _ in ()).throw(TypeError(iface))
+    win32 = types.ModuleType("win32com")
+    win32.client = client
+    monkeypatch.setitem(sys.modules, "win32com", win32)
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+    monkeypatch.setattr(adapter, "_typed_module_from_running_app", lambda app: None)
+
+    ok, attempts = step_export.export_doc_to_step(object(), object(), str(output))
+    assert ok and step_export._is_step(str(output))
+    assert attempts == ["IDocument3D.SaveAsToAdditionFormat(STEP) -> успех"]
