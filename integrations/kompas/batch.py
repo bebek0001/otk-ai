@@ -134,26 +134,44 @@ def dims_from_gabarit(value) -> Optional[Tuple[float, float, float]]:
 #   False -> только тела детали (точный габарит: Палец 94x36x36, Платик 80x8x80);
 #   True  -> вместе со вспомогательной геометрией (плоскости, оси), лишние до 50 мм: не годится.
 _GABARIT_CALLS: List[Tuple[str, Callable, bool]] = [
-    # IPart.GetGabarit(full, customizable, x1..z2): два BOOL + шесть out-double.
+    # Для win32com out-параметры координат возвращаются в результате вызова;
+    # поэтому сначала передаём только два входных BOOL.
+    ("GetGabarit(False, False)", lambda p: p.GetGabarit(False, False), True),
+    ("GetGabarit(True, False)", lambda p: p.GetGabarit(True, False), False),
+    # Резерв для ранних/нестандартных typelib, где out-double остались аргументами.
     ("GetGabarit(False, False, 0 x6)", lambda p: p.GetGabarit(False, False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), True),
     ("GetGabarit(True, False, 0 x6)", lambda p: p.GetGabarit(True, False, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), False),
 ]
 
 
 def read_body(part, attempts: Optional[List[str]] = None) -> Tuple[Optional[Tuple[float, float, float]], bool]:
-    """(габарит, точный ли). Точный только если КОМПАС посчитал одни тела детали."""
+    """(габарит, точный ли). Для KOMPAS 22 берём IPart через API5,
+    поскольку API7 IPart7.GetGabarit появился позднее."""
     attempts = attempts if attempts is not None else []
-    for name, call, exact in _GABARIT_CALLS:
-        try:
-            res = call(part)
-        except Exception as e:                                 # noqa: BLE001
-            attempts.append(f"{name} -> ошибка: {str(e)[:80]}")
+    candidates = []
+    try:
+        from .api5 import as_api5_interface
+        candidates.append(("API5 IPart", as_api5_interface(part, "IPart")))
+    except Exception as e:                                      # noqa: BLE001
+        attempts.append(f"API5 IPart QueryInterface -> ошибка: {str(e)[:180]}")
+    candidates.append(("исходный IPart", part))
+
+    seen = set()
+    for label, candidate in candidates:
+        if id(candidate) in seen:
             continue
-        dims = dims_from_gabarit(res)
-        if dims:
-            attempts.append(f"{name} -> успех, координаты {[round(v, 3) for v in _numbers(res)]}")
-            return dims, exact
-        attempts.append(f"{name} -> нет размеров в ответе")
+        seen.add(id(candidate))
+        for name, call, exact in _GABARIT_CALLS:
+            try:
+                res = call(candidate)
+            except Exception as e:                              # noqa: BLE001
+                attempts.append(f"{label}.{name} -> ошибка: {str(e)[:180]}")
+                continue
+            dims = dims_from_gabarit(res)
+            if dims:
+                attempts.append(f"{label}.{name} -> успех, координаты {[round(v, 3) for v in _numbers(res)]}")
+                return dims, exact
+            attempts.append(f"{label}.{name} -> нет размеров в ответе")
     return None, False
 
 
