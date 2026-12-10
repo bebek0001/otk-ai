@@ -43,7 +43,9 @@ class KompasWorker:
 
     def _spawn(self) -> None:
         kw = {}
-        if sys.platform == "win32":
+        # Не скрываем пользовательские/тестовые процессы, запущенные через
+        # переданный argv. Фоновый COM-воркер приложения запускается без окна.
+        if sys.platform == "win32" and self._argv is None:
             kw["creationflags"] = 0x08000000                   # CREATE_NO_WINDOW
         self._q = queue.Queue()
         err = subprocess.DEVNULL

@@ -51,6 +51,7 @@ def format_rows(rows: list) -> str:
             f"Масса заг.: {r.get('stock_mass_kg') or '—'} кг    "
             f"Масса чист.: {r.get('clean_mass_kg') or '—'} кг\n"
             f"  Источник: {r.get('source') or '—'}"
+            + (f"    Уверенность: {r['confidence']}" if r.get("confidence") else "")
             + (f"    Замечание: {r['error']}" if r.get("error") else ""))
     return "\n\n".join(out) if out else "Нет данных"
 

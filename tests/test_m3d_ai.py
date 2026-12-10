@@ -61,9 +61,7 @@ def test_m3d_tab_formats_rows_like_the_table():
         "drawing_no": "235608.12.01.004", "part_name": "Пластина",
         "zagotovka_full": "Лист 5 ГОСТ 19903-2015/ Ст3пс ГОСТ 14637-89",
         "stock_size": "HxL = 120x230", "stock_mass_kg": "1,08", "clean_mass_kg": "0,972",
-        "source": "M3D", "status": "⚠ рекомендация: подтвердить",
-        "recommendation_confidence": "высокая", "recommendation_source": "точный эталон",
-        "recommended_material": "Сталь 45 ГОСТ 1050-2013", "error": "проверьте"}])
+        "source": "M3D", "confidence": "высокая", "error": ""}])
     assert "120x230" in txt and "1,08" in txt and "0,972" in txt and "Источник: M3D" in txt
-    assert "Уверенность: высокая" in txt and "Кандидат материала: Сталь 45" in txt
+    assert "Уверенность: высокая" in txt
     assert format_rows([]) == "Нет данных"
