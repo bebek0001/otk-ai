@@ -15,8 +15,8 @@ class _Part:
         self.ok_on = ok_on
 
     def GetGabarit(self, *a):
-        if len(a) != 8:
-            raise RuntimeError("ожидаются full, customizable и шесть координат")
+        if len(a) not in (2, 8):
+            raise RuntimeError("ожидаются full/customizable; координаты — out-параметры")
         key = a[0]
         if key != self.ok_on:
             raise RuntimeError("нет такого вызова")
@@ -150,18 +150,20 @@ class _PartBodies:
     """Как КОМПАС v25: False даёт тела (80x8x80), True добавляет плоскости (80x50x80)."""
 
     def GetGabarit(self, *a):
-        if len(a) != 8:
-            raise RuntimeError("Несовпадение сигнатуры GetGabarit")
+        if len(a) != 2:
+            raise RuntimeError("win32com ожидает только входные BOOL; out-параметры возвращаются")
         if a[0] is False:
             return (True, -40.0, -4.0, -40.0, 40.0, 4.0, 40.0)
         return (True, -40.0, -25.0, -40.0, 40.0, 25.0, 40.0)
 
 
-def test_bodies_only_gabarit_is_chosen_and_exact():
+def test_bodies_only_gabarit_is_chosen_and_exact(monkeypatch):
+    from integrations.kompas import api5
+    monkeypatch.setattr(api5, "as_api5_interface", lambda obj, name: obj)
     att = []
     dims, exact = kb.read_body(_PartBodies(), att)
     assert dims == (80.0, 8.0, 80.0) and exact
-    assert att[0].startswith("GetGabarit(False, False, 0 x6) -> успех")
+    assert att[0].startswith("API5 IPart.GetGabarit(False, False) -> успех")
 
 
 def test_gabarit_with_planes_is_not_exact():
@@ -214,8 +216,7 @@ def test_read_embodiments_refetches_top_part(monkeypatch):
         def __init__(self, i):
             self.Marking, self.Mass, self._g = data[i]
 
-        def GetGabarit(self, full, customizable, *a):
-            assert len(a) == 6
+        def GetGabarit(self, full, customizable):
             return (True,) + self._g if full is False else (True,) + (0,) * 6
 
     class Doc3D:
@@ -313,11 +314,8 @@ def test_with_allowance_sheet_and_bar():
 
 
 
-def test_step_export_uses_idocument3d_additional_format(tmp_path, monkeypatch):
-    import sys
-    import types
-    from integrations.kompas import step_export
-    from integrations.kompas import adapter
+def test_step_export_uses_api5_queryinterface_and_additional_format(tmp_path, monkeypatch):
+    from integrations.kompas import api5, step_export
 
     output = tmp_path / "model.step"
 
@@ -335,14 +333,8 @@ def test_step_export_uses_idocument3d_additional_format(tmp_path, monkeypatch):
             return True
 
     doc = Doc3D()
-    client = types.ModuleType("win32com.client")
-    client.CastTo = lambda obj, iface: doc if iface == "IDocument3D" else (_ for _ in ()).throw(TypeError(iface))
-    win32 = types.ModuleType("win32com")
-    win32.client = client
-    monkeypatch.setitem(sys.modules, "win32com", win32)
-    monkeypatch.setitem(sys.modules, "win32com.client", client)
-    monkeypatch.setattr(adapter, "_typed_module_from_running_app", lambda app: None)
+    monkeypatch.setattr(api5, "as_api5_interface", lambda obj, name: doc if name == "IDocument3D" else obj)
 
     ok, attempts = step_export.export_doc_to_step(object(), object(), str(output))
     assert ok and step_export._is_step(str(output))
-    assert attempts == ["IDocument3D.SaveAsToAdditionFormat(STEP) -> успех"]
+    assert attempts == ["API5 IDocument3D.SaveAsToAdditionFormat(STEP) -> успех"]
