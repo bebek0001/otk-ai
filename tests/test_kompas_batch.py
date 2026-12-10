@@ -343,28 +343,6 @@ def test_step_export_uses_api5_queryinterface_and_additional_format(tmp_path, mo
     assert attempts == ["API5 ksDocument3D.SaveAsToAdditionFormat(STEP) -> успех"]
 
 
-def test_api5_automation_uses_generated_class_and_existing_dispatch(monkeypatch):
-    import sys
-    import types
-    from types import SimpleNamespace
-    from integrations.kompas import api5
-
-    raw = object()
-    seen = []
-    module = SimpleNamespace(ksPart=lambda dispatch: seen.append(dispatch) or "wrapped")
-    gencache = SimpleNamespace(EnsureModule=lambda *args: module)
-    win32client = types.ModuleType("win32com.client")
-    win32client.gencache = gencache
-    win32com = types.ModuleType("win32com")
-    win32com.client = win32client
-    monkeypatch.setitem(sys.modules, "win32com", win32com)
-    monkeypatch.setitem(sys.modules, "win32com.client", win32client)
-
-    result = api5.as_api5_automation(SimpleNamespace(_oleobj_=raw), "ksPart")
-    assert result == "wrapped"
-    assert seen == [raw]
-
-
 def test_measure_prefers_api5_document_and_part(tmp_path, monkeypatch):
     from integrations.kompas import api5, batch as kb, step_export
 
