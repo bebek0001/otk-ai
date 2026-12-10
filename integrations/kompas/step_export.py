@@ -74,14 +74,14 @@ def export_doc_to_step(app, doc, out_path: str):
         params.format = 3  # format_STEP, AP203
         result = doc5.SaveAsToAdditionFormat(out_path, params)
         if result and _is_step(out_path):
-            attempts.append("API5 IDocument3D.SaveAsToAdditionFormat(STEP) -> успех")
+            attempts.append("API5 ksDocument3D.SaveAsToAdditionFormat(STEP) -> успех")
             return True, attempts
         attempts.append(
-            "API5 IDocument3D.SaveAsToAdditionFormat(STEP) -> "
+            "API5 ksDocument3D.SaveAsToAdditionFormat(STEP) -> "
             + ("КОМПАС вернул отказ" if not result else "созданный файл не STEP")
         )
     except Exception as e:  # noqa: BLE001
-        attempts.append(f"API5 IDocument3D STEP export -> ошибка: {type(e).__name__}: {str(e)[:220]}")
+        attempts.append(f"API5 ksDocument3D STEP export -> ошибка: {type(e).__name__}: {str(e)[:220]}")
 
     return False, attempts
 
