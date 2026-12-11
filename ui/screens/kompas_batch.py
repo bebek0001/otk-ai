@@ -178,18 +178,16 @@ class KompasBatchPanel(ctk.CTkFrame):
                                 if dims else "ответ без габарита"))
                         kb.log_result(path, kb.BodyResult(
                             dims=tuple(dims) if dims else None, exact=exact, error=resp.get("error", ""),
-                            attempts=resp.get("attempts") or [], embs=resp.get("embs") or [],
-                            stock_hint=resp.get("stock_hint")))
+                            attempts=resp.get("attempts") or [], embs=resp.get("embs") or []))
                     try:
-                        rows = bt.process_files(path, use_ai=False, body=body, bodies=bodies,
-                                               stock_hint=resp.get("stock_hint") if kompas_ok else None)
+                        rows = bt.process_files(path, use_ai=False, body=body, bodies=bodies)
                     except Exception as e:                     # noqa: BLE001
                         logger.error(f"Пакет КОМПАС: {path}: {e}")
                         r = bt._blank_result(path)
                         r["status"], r["error"] = "❌ ошибка", str(e)[:120]
                         rows = [r]
                     for r in rows:
-                        used["КОМПАС" if "КОМПАС" in str(r.get("source", "")) else "файл"] += 1
+                        used["КОМПАС" if r.get("source") == "КОМПАС" else "файл"] += 1
                     self._results.extend(rows)
             finally:
                 kc.close()
@@ -200,20 +198,16 @@ class KompasBatchPanel(ctk.CTkFrame):
     def _finish(self, used: dict, total: int, kerr: str = ""):
         from ui.screens import batch_tool as bt
         self._results.sort(key=lambda r: bt._drawing_sort_key(r.get("drawing_no", "")))
-        from core.m3d_recommendation import recommendation_summary
         lines = [f"{'№':>3}  {'Обозначение':<20} {'Наименование':<18} "
                  f"{'Размер':<26} {'Заг.':>8} {'Чист.':>8}  {'Файл':<32} Источник / замечание"]
         for n, r in enumerate(self._results, 1):
             note = r.get("source", "")
-            if r.get("error") and not r.get("recommendation_confidence"):
+            if r.get("error"):
                 note += f" | {r['error']}"
             lines.append(
                 f"{n:>3}  {r.get('drawing_no', ''):<20} {r.get('part_name', '')[:18]:<18} "
                 f"{r.get('stock_size', '')[:26]:<26} {r.get('stock_mass_kg', ''):>8} "
                 f"{r.get('clean_mass_kg', ''):>8}  {r.get('file', '')[:32]:<32} {note}")
-            summary = recommendation_summary(r)
-            if summary:
-                lines.append("     " + summary)
         self._write("\n".join(lines))
         self._progress.set(1.0)
         ok = sum(1 for r in self._results if r.get("status") == "ОК")

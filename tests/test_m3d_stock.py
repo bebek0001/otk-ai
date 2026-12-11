@@ -102,37 +102,3 @@ def test_angle_and_square_tube_blank_mass():
     assert m is not None and abs(m - 0.785) < 0.01
     m = ms._lin_mass("tube", "Труба 30х30х3", [30, 30], 360, 7.85)
     assert m is not None and abs(m - 0.850) < 0.01
-
-
-def test_step_topology_hints_become_theoretical_standard_stock():
-    sheet = ms.stock_from_step_hint({
-        "shape_type": "Лист", "stock_size_hint": "Лист 3, 1200х500",
-        "density_used": 7850,
-    })
-    assert sheet.section == "Лист 4 ГОСТ 19903-2015"
-    assert sheet.size_text == "HxL = 500x1200"
-    assert sheet.blank_mass_kg > 0
-    assert "теоретическая рекомендация" in sheet.method
-
-    round_tube = ms.stock_from_step_hint({
-        "shape_type": "Труба", "stock_size_hint": "Труба 60x3, L=500",
-        "density_used": 7850,
-    })
-    assert round_tube.section == "Труба 60x3 ГОСТ 8732-78"
-    assert round_tube.blank_mass_kg > 0
-
-    square_tube = ms.stock_from_step_hint({
-        "shape_type": "ТрубаПроф", "stock_size_hint": "Труба проф. 60x60x3, L=500",
-        "density_used": 7850,
-    })
-    assert square_tube.section == "Труба профильная 60x60x3 ГОСТ 8639-82"
-    assert square_tube.blank_mass_kg > 0
-
-    square_bar = ms.stock_from_step_hint({
-        "shape_type": "Квадрат", "stock_size_hint": "Квадрат 60, L=500",
-        "density_used": 7850,
-    })
-    assert square_bar.section == "Квадрат 60 ГОСТ 2591-2006"
-    assert square_bar.blank_mass_kg > 0
-
-    assert ms.stock_from_step_hint({"shape_type": "Профиль", "stock_size_hint": "???"}) is None

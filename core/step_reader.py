@@ -87,6 +87,13 @@ class StepModel:
 
     shape_type: str = ""          # "Лист" / "Круг" / "Труба" / "Квадрат" / "?"
     stock_size_hint: str = ""     # подсказка размера заготовки
+    shape_confidence: str = "низкая"
+    shape_evidence: str = ""
+    section_width_mm: float = 0.0
+    section_height_mm: float = 0.0
+    section_area_mm2: float = 0.0
+    section_wall_mm: float = 0.0
+    section_count: int = 0
 
     material_mark: Optional[str] = None   # НЕ извлекается из STEP (теряется)
     density_used: float = DEFAULT_DENSITY
@@ -204,8 +211,293 @@ def _is_along(axis_tuple, idx: int, tol: float = 0.05) -> bool:
     return abs(axis_tuple[idx] - 1.0) < tol
 
 
+def _point_in_polygon(x: float, y: float, polygon: List[Tuple[float, float]]) -> bool:
+    """Ray casting point-in-polygon test used by the section classifier."""
+    inside = False
+    j = len(polygon) - 1
+    for i, (xi, yi) in enumerate(polygon):
+        xj, yj = polygon[j]
+        if (yi > y) != (yj > y):
+            crossing_x = (xj - xi) * (y - yi) / ((yj - yi) or 1e-30) + xi
+            if x < crossing_x:
+                inside = not inside
+        j = i
+    return inside
+
+
+def _clean_polygon(points: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
+    clean: List[Tuple[float, float]] = []
+    for point in points:
+        if not clean or math.hypot(point[0] - clean[-1][0], point[1] - clean[-1][1]) > 1e-5:
+            clean.append(point)
+    if len(clean) > 2 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-4:
+        clean.pop()
+    return clean
+
+
+def _polygon_area_perimeter(polygon: List[Tuple[float, float]]) -> Tuple[float, float]:
+    if len(polygon) < 3:
+        return 0.0, 0.0
+    area2 = perimeter = 0.0
+    for i, (x1, y1) in enumerate(polygon):
+        x2, y2 = polygon[(i + 1) % len(polygon)]
+        area2 += x1 * y2 - x2 * y1
+        perimeter += math.hypot(x2 - x1, y2 - y1)
+    return abs(area2) / 2.0, perimeter
+
+
+def _section_mask(loops: List[List[Tuple[float, float]]], grid: int = 41):
+    """Rasterize nested section loops with even/odd fill (holes stay empty)."""
+    if not loops:
+        return None
+    xs = [p[0] for loop in loops for p in loop]
+    ys = [p[1] for loop in loops for p in loop]
+    xmin, xmax, ymin, ymax = min(xs), max(xs), min(ys), max(ys)
+    width, height = xmax - xmin, ymax - ymin
+    if width <= 1e-6 or height <= 1e-6:
+        return None
+    mask = [[False] * grid for _ in range(grid)]
+    for iy in range(grid):
+        y = ymin + (iy + 0.5) * height / grid
+        for ix in range(grid):
+            x = xmin + (ix + 0.5) * width / grid
+            if sum(_point_in_polygon(x, y, loop) for loop in loops) % 2:
+                mask[iy][ix] = True
+    return mask, width, height
+
+
+def _classify_section_loops(loops: List[List[Tuple[float, float]]]) -> Dict[str, Any]:
+    """Classify one transverse contour without assigning a nominal size."""
+    valid = [loop for loop in loops if len(loop) >= 6]
+    if not valid:
+        return {}
+    areas_perimeters = [_polygon_area_perimeter(loop) for loop in valid]
+    outer_index = max(range(len(valid)), key=lambda i: areas_perimeters[i][0])
+    outer = valid[outer_index]
+    ox = [p[0] for p in outer]
+    oy = [p[1] for p in outer]
+    xmin, xmax, ymin, ymax = min(ox), max(ox), min(oy), max(oy)
+    width, height = xmax - xmin, ymax - ymin
+    if width <= 0 or height <= 0:
+        return {}
+
+    # A nested contour is a through-hole. Only call it a hollow section when
+    # the inner contour is centered and leaves a plausible, nonzero wall.
+    inner_dims = []
+    for idx, loop in enumerate(valid):
+        if idx == outer_index:
+            continue
+        ix = [p[0] for p in loop]
+        iy = [p[1] for p in loop]
+        iw, ih = max(ix) - min(ix), max(iy) - min(iy)
+        centered = (abs((min(ix) + max(ix)) / 2 - (xmin + xmax) / 2) <= width * 0.12
+                    and abs((min(iy) + max(iy)) / 2 - (ymin + ymax) / 2) <= height * 0.12)
+        if centered and iw >= width * 0.25 and ih >= height * 0.25 and iw < width * 0.98 and ih < height * 0.98:
+            inner_dims.append((iw, ih, loop))
+    if inner_dims:
+        iw, ih, inner = max(inner_dims, key=lambda item: _polygon_area_perimeter(item[2])[0])
+        outer_area, outer_perimeter = areas_perimeters[outer_index]
+        inner_area, inner_perimeter = _polygon_area_perimeter(inner)
+        outer_roundness = 4 * math.pi * outer_area / (outer_perimeter ** 2) if outer_perimeter else 0
+        inner_roundness = 4 * math.pi * inner_area / (inner_perimeter ** 2) if inner_perimeter else 0
+        wall = ((width - iw) + (height - ih)) / 4.0
+        kind = "Труба" if (max(width, height) / min(width, height) < 1.12
+                           and outer_roundness > 0.78 and inner_roundness > 0.72) else "ТрубаПроф"
+        return {"shape_type": kind, "width": width, "height": height,
+                "wall": wall, "loop_count": len(valid)}
+
+    raster = _section_mask(valid)
+    if not raster:
+        return {}
+    mask, width, height = raster
+
+    def fractions(matrix):
+        return [sum(row) / len(row) for row in matrix]
+
+    def oriented_features(matrix):
+        # matrix rows run from bottom to top; evaluate stable bands rather than
+        # individual pixels so small fillets and raster aliasing do not decide.
+        rows = fractions(matrix)
+        cols = fractions([list(col) for col in zip(*matrix)])
+        n = len(rows)
+        edge = max(2, n // 6)
+        mid = slice(n * 2 // 5, n * 3 // 5)
+        bottom = sum(rows[:edge]) / edge
+        top = sum(rows[-edge:]) / edge
+        center = sum(rows[mid]) / len(rows[mid])
+        left = sum(cols[:edge]) / edge
+        right = sum(cols[-edge:]) / edge
+        center_col = sum(cols[n * 2 // 5:n * 3 // 5]) / len(cols[n * 2 // 5:n * 3 // 5])
+        return bottom, top, center, left, right, center_col
+
+    # First orientation, then its transpose, so profiles may be rotated in the
+    # section plane without changing the result.
+    for matrix, w, h in ((mask, width, height),
+                         ([list(col) for col in zip(*mask)], height, width)):
+        bottom, top, center, left, right, center_col = oriented_features(matrix)
+        # I section: two broad flanges and a continuous, narrow central web.
+        if min(bottom, top) >= 0.56 and center <= 0.48 and center_col >= 0.62 and max(left, right) <= 0.62:
+            return {"shape_type": "Двутавр", "width": w, "height": h,
+                    "wall": 0.0, "loop_count": len(valid)}
+        # Channel/U section: both flange ends are present, while only one side
+        # has a full-height web. This distinguishes it from an I section.
+        if min(bottom, top) >= 0.22 and center <= 0.62 and max(left, right) >= 0.68 and min(left, right) <= 0.55:
+            return {"shape_type": "Швеллер", "width": w, "height": h,
+                    "wall": 0.0, "loop_count": len(valid)}
+        # Angle/L section: one edge flange in each direction, with the opposite
+        # edges mostly empty.
+        if ((bottom >= 0.62 and left >= 0.62 and top <= 0.55 and right <= 0.55)
+                or (bottom >= 0.62 and right >= 0.62 and top <= 0.55 and left <= 0.55)
+                or (top >= 0.62 and left >= 0.62 and bottom <= 0.55 and right <= 0.55)
+                or (top >= 0.62 and right >= 0.62 and bottom <= 0.55 and left <= 0.55)):
+            angle_type = ("Уголок" if abs(w - h) <= max(w, h) * 0.04
+                          else "УголокНеравн")
+            return {"shape_type": angle_type, "width": w, "height": h,
+                    "wall": 0.0, "loop_count": len(valid)}
+    return {}
+
+
+def _analyze_cross_sections(shape) -> Dict[str, Any]:
+    """Take five transverse STEP cuts and classify stable extruded sections."""
+    try:
+        from OCP.Bnd import Bnd_OBB
+        from OCP.BRepBndLib import BRepBndLib
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
+        from OCP.BRepAdaptor import BRepAdaptor_Curve
+        from OCP.GeomAbs import GeomAbs_Circle
+        from OCP.gp import gp_Pnt, gp_Dir, gp_Pln
+        from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopoDS import TopoDS
+        from OCP.TopTools import TopTools_HSequenceOfShape
+        from OCP.ShapeAnalysis import ShapeAnalysis_FreeBounds
+        from OCP.BRepTools import BRepTools_WireExplorer
+    except Exception as exc:
+        return {"error": f"OCP section API unavailable: {exc}"}
+
+    try:
+        obb = Bnd_OBB()
+        BRepBndLib.AddOBB_s(shape, obb, False, True, True)
+        half = [float(obb.XHSize()), float(obb.YHSize()), float(obb.ZHSize())]
+        dirs = [obb.XDirection(), obb.YDirection(), obb.ZDirection()]
+        center = obb.Center()
+        long_axis = max(range(3), key=lambda i: half[i])
+        length = half[long_axis] * 2.0
+        if length <= 1e-6:
+            return {}
+        cross_axes = [i for i in range(3) if i != long_axis]
+        axis = dirs[long_axis]
+        axis_vec = (axis.X(), axis.Y(), axis.Z())
+        u, v = dirs[cross_axes[0]], dirs[cross_axes[1]]
+        uv = ((u.X(), u.Y(), u.Z()), (v.X(), v.Y(), v.Z()))
+        stations = (0.20, 0.35, 0.50, 0.65, 0.80)
+        detected = []
+        measurements = []
+
+        for fraction in stations:
+            offset = (fraction - 0.5) * length
+            origin = gp_Pnt(center.X() + axis_vec[0] * offset,
+                            center.Y() + axis_vec[1] * offset,
+                            center.Z() + axis_vec[2] * offset)
+            section = BRepAlgoAPI_Section(shape, gp_Pln(origin, gp_Dir(*axis_vec)), False)
+            section.Build()
+            if not section.IsDone():
+                continue
+            edges = TopTools_HSequenceOfShape()
+            explorer = TopExp_Explorer(section.Shape(), TopAbs_EDGE)
+            while explorer.More():
+                edges.Append(explorer.Current())
+                explorer.Next()
+            if edges.Length() == 0:
+                continue
+            wires = TopTools_HSequenceOfShape()
+            ShapeAnalysis_FreeBounds.ConnectEdgesToWires_s(edges, 1e-4, False, wires)
+            loops = []
+            for wi in range(1, wires.Length() + 1):
+                wire = TopoDS.Wire_s(wires.Value(wi))
+                wire_exp = BRepTools_WireExplorer(wire)
+                points: List[Tuple[float, float]] = []
+                while wire_exp.More():
+                    edge = TopoDS.Edge_s(wire_exp.Current())
+                    curve = BRepAdaptor_Curve(edge)
+                    first, last = curve.FirstParameter(), curve.LastParameter()
+                    samples = 16 if curve.GetType() == GeomAbs_Circle else 3
+                    params = [first + (last - first) * i / samples for i in range(samples + 1)]
+                    if edge.Orientation() == TopAbs_REVERSED:
+                        params.reverse()
+                    for t in params:
+                        point = curve.Value(t)
+                        rel = (point.X() - origin.X(), point.Y() - origin.Y(), point.Z() - origin.Z())
+                        points.append((sum(rel[k] * uv[0][k] for k in range(3)),
+                                       sum(rel[k] * uv[1][k] for k in range(3))))
+                    wire_exp.Next()
+                polygon = _clean_polygon(points)
+                area, _perimeter = _polygon_area_perimeter(polygon)
+                if len(polygon) >= 6 and area > 1e-3:
+                    loops.append(polygon)
+            summary = _classify_section_loops(loops)
+            if summary:
+                summary["station"] = fraction
+                detected.append(summary)
+                measurements.append((summary["width"], summary["height"]))
+
+        if not detected:
+            return {"length": length, "stations": len(stations), "detected": []}
+        by_type: Dict[str, int] = {}
+        for item in detected:
+            by_type[item["shape_type"]] = by_type.get(item["shape_type"], 0) + 1
+        shape_type, count = max(by_type.items(), key=lambda pair: pair[1])
+        if count < 3:
+            return {"length": length, "stations": len(stations), "detected": detected}
+        matching = [item for item in detected if item["shape_type"] == shape_type]
+        widths = [item["width"] for item in matching]
+        heights = [item["height"] for item in matching]
+        spread = max((max(widths) - min(widths)) / max(max(widths), 1e-6),
+                     (max(heights) - min(heights)) / max(max(heights), 1e-6))
+        if spread > 0.08:
+            return {"length": length, "stations": len(stations), "detected": detected}
+        confidence = "высокая" if count >= 4 and spread <= 0.03 else (
+            "средняя" if count >= 3 and spread <= 0.08 else "низкая")
+        out = dict(matching[len(matching) // 2])
+        out.update({"shape_type": shape_type, "length": length, "count": count,
+                    "stations": len(stations), "confidence": confidence,
+                    "spread": spread, "detected": detected})
+        return out
+    except Exception as exc:  # noqa: BLE001 - malformed/unsupported STEP sections fall back safely
+        logger.warn(f"STEP: анализ поперечных сечений не выполнен: {exc}")
+        return {"error": str(exc)}
+
+
+def _section_shape_hint(section: Dict[str, Any], volume_mm3: float) -> str:
+    """Make a geometry-based size description without inventing a GOST number."""
+    kind = section["shape_type"]
+    width, height = sorted((float(section["width"]), float(section["height"])), reverse=True)
+    length = float(section["length"])
+    area = volume_mm3 / length if length > 0 else 0.0
+    if kind == "ТрубаПроф":
+        return (f"Труба проф. {width:.1f}×{height:.1f}×{section['wall']:.1f} мм по сечению STEP, "
+                f"L={length:.0f}")
+    if kind == "Труба":
+        diameter = (width + height) / 2.0
+        return (f"Труба {diameter:.1f}×{section['wall']:.1f} мм по сечению STEP, "
+                f"L={length:.0f}")
+    if kind == "Уголок":
+        # For an ideal L contour A=t(a+b-t); this is only an estimated wall,
+        # and deliberately is not rounded to a nominal GOST series.
+        discriminant = (width + height) ** 2 - 4.0 * area
+        wall = ((width + height) - math.sqrt(discriminant)) / 2.0 if discriminant >= 0 else 0.0
+        family = ("Уголок" if abs(width - height) <= max(width, height) * 0.04
+                  else "Уголок неравнополочный")
+        return (f"{family} {height:.1f}×{width:.1f}×{wall:.1f} мм по сечению STEP, "
+                f"A≈{area:.0f} мм², L={length:.0f}")
+    family = {"Двутавр": "Двутавр", "Швеллер": "Швеллер"}.get(kind, kind)
+    return (f"{family} {height:.1f}×{width:.1f} мм по сечению STEP, "
+            f"без присвоения номера сортамента, A≈{area:.0f} мм², L={length:.0f}")
+
+
 def _detect_shape_type(dx: float, dy: float, dz: float, faces: Dict[str, Any],
-                       volume_mm3: float) -> Tuple[str, str, float]:
+                       volume_mm3: float, section: Optional[Dict[str, Any]] = None,
+                       oriented_dims: Optional[List[float]] = None) -> Tuple[str, str, float]:
     """
     Определяет тип заготовки по геометрии.
 
@@ -252,6 +544,12 @@ def _detect_shape_type(dx: float, dy: float, dz: float, faces: Dict[str, Any],
             if fill > 0.55:
                 return "Круг", f"Круг {D:.0f}, L={L:.0f}", math.pi * (D ** 2) / 4 * L
 
+    # A stable cross-section across several interior stations is stronger
+    # evidence than bbox fill ratio or rounded side faces alone.
+    if section and section.get("shape_type") in {
+            "Труба", "ТрубаПроф", "Двутавр", "Швеллер", "Уголок", "УголокНеравн"}:
+        return section["shape_type"], _section_shape_hint(section, volume_mm3), volume_mm3
+
     # ── 2) Профиль: низкая заполненность + вытянутость + осевые скругления ──
     if fill < 0.45 and L > c1 * 1.5:
         area_cm2 = (volume_mm3 / L) / 100.0 if L else 0.0
@@ -278,9 +576,12 @@ def _detect_shape_type(dx: float, dy: float, dz: float, faces: Dict[str, Any],
                            f"площадь {area_cm2:.2f} см² — уточнить сортамент"), volume_mm3
 
     # ── 3) Лист: плоская деталь, заполненность приличная ──
-    sd = sorted(dims, reverse=True)
+    sd = sorted(oriented_dims or dims, reverse=True)
     Lmax, Wmid, Tmin = sd[0], sd[1], sd[2]
-    if Lmax > 0 and (Tmin / Lmax) < 0.4 and Tmin <= 200 and fill >= 0.4 and not cross_equal:
+    # A plate must be thin compared with both in-plane dimensions. The former
+    # single Lmax ratio mislabeled chunky blocks as sheet stock.
+    if (Lmax > 0 and Tmin <= 200 and Tmin <= min(Lmax, Wmid) * 0.25
+            and fill >= 0.4 and not cross_equal):
         return "Лист", f"Лист {Tmin:.0f}, {Lmax:.0f}х{Wmid:.0f}", Tmin * Wmid * Lmax
 
     # ── 4) Квадрат: два поперечных равны, почти полностью заполняет ──
@@ -288,7 +589,7 @@ def _detect_shape_type(dx: float, dy: float, dz: float, faces: Dict[str, Any],
         return "Квадрат", f"Квадрат {c1:.0f}, L={L:.0f}", c1 * c1 * L
 
     # ── 5) Лист (запасной путь, если поперечные равны, но деталь плоская) ──
-    if Lmax > 0 and (Tmin / Lmax) < 0.4 and fill >= 0.4:
+    if Lmax > 0 and Tmin <= min(Lmax, Wmid) * 0.25 and fill >= 0.4:
         return "Лист", f"Лист {Tmin:.0f}, {Lmax:.0f}х{Wmid:.0f}", Tmin * Wmid * Lmax
 
     return "?", f"{Lmax:.0f}х{Wmid:.0f}х{Tmin:.0f} (заполненность {fill*100:.0f}%)", bbox_vol
@@ -350,9 +651,21 @@ def read_step(path: str, density: Optional[float] = None) -> Optional[StepModel]
     area = sprops.Mass()
 
     faces = _analyze_faces(shape)
-    shape_type, size_hint, blank_vol = _detect_shape_type(dx, dy, dz, faces, volume)
+    section = _analyze_cross_sections(shape)
+    oriented_dims = None
+    try:
+        from OCP.Bnd import Bnd_OBB
+        obb = Bnd_OBB()
+        BRepBndLib.AddOBB_s(shape, obb, False, True, True)
+        oriented_dims = sorted([2 * float(obb.XHSize()), 2 * float(obb.YHSize()),
+                                2 * float(obb.ZHSize())], reverse=True)
+    except Exception:
+        pass
+    shape_type, size_hint, blank_vol = _detect_shape_type(
+        dx, dy, dz, faces, volume, section=section, oriented_dims=oriented_dims
+    )
 
-    dims = sorted([dx, dy, dz], reverse=True)
+    dims = oriented_dims or sorted([dx, dy, dz], reverse=True)
     bbox_vol = dx * dy * dz
 
     meta = extract_step_metadata(path)
@@ -375,6 +688,17 @@ def read_step(path: str, density: Optional[float] = None) -> Optional[StepModel]
         n_other=faces["n_other"],
         shape_type=shape_type,
         stock_size_hint=size_hint,
+        shape_confidence=(section.get("confidence", "низкая")
+                          if section.get("shape_type") == shape_type else
+                          ("средняя" if shape_type in {"Лист", "Круг", "Труба", "Квадрат"} else "низкая")),
+        shape_evidence=(f"Поперечный STEP-срез: {section.get('count', 0)} из "
+                        f"{section.get('stations', 5)} проверок" if section.get("shape_type") == shape_type
+                        else "Габариты, объём и типы граней STEP"),
+        section_width_mm=float(section.get("width", 0.0) or 0.0),
+        section_height_mm=float(section.get("height", 0.0) or 0.0),
+        section_area_mm2=(volume / float(section["length"]) if section.get("length") else 0.0),
+        section_wall_mm=float(section.get("wall", 0.0) or 0.0),
+        section_count=int(section.get("count", 0) or 0),
         material_mark=None,     # STEP от КОМПАС не несёт материал
         density_used=density,
         density_is_assumed=density_is_assumed,
@@ -395,6 +719,8 @@ def read_step(path: str, density: Optional[float] = None) -> Optional[StepModel]
         f"- Масса чистовая (деталь): {m.mass_part_kg:.3f} кг",
         f"- Грани: плоских {m.n_planar}, цилиндрических {m.n_cylindrical}, прочих {m.n_other}",
         f"- Определённый тип заготовки: {shape_type}",
+        f"- Уверенность геометрической классификации: {m.shape_confidence}",
+        f"- Основание классификации: {m.shape_evidence}",
         f"- Подсказка размера: {size_hint}",
         "- Материал: в STEP отсутствует (берётся из чертежа/спецификации/ввода)",
     ]

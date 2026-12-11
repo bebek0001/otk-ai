@@ -5,6 +5,7 @@ on:
     branches:
       - test/m3d-sortament-recommendation-windows
       - codex/m3d-ai-assistant-batch
+      - feature/step-cross-section-recognition
   workflow_dispatch:
 
 jobs:

@@ -67,9 +67,7 @@ def rows_for_client(results: List[Dict[str, Any]], include_errors: bool = True):
     rows = []
     results = [r for r in results if r.get("status") != "Сборка (пропуск)"]
     for i, r in enumerate(sorted(results, key=lambda x: _drawing_sort_key(x.get("drawing_no", ""))), 1):
-        ok = (r.get("status") in ("ОК", "⚠ проверить длину", "⚠ аналог: проверить",
-                                   "⚠ контур: проверить", "⚠ расхождение с базой", "⚠ проверить")
-              or str(r.get("status", "")).startswith("⚠ рекомендация:"))
+        ok = r.get("status") in ("ОК", "⚠ проверить длину", "⚠ аналог: проверить", "⚠ контур: проверить", "⚠ расхождение с базой", "⚠ проверить")
         # сортамент из штампа CDW точен, даже если размер заготовки не найден
         stamp_only = (r.get("status") == "⚠ нет длины" and r.get("source") in ("CDW", "M3D", "КОМПАС")
                       and bool(r.get("new_sortament")))
@@ -113,4 +111,34 @@ def export_client_xlsx(results: List[Dict[str, Any]], save_path: str,
                 vertical="center", wrap_text=True)
     for col, w in zip("ABCDEFGH", (5, 18, 22, 48, 30, 14, 14, 36)):
         ws.column_dimensions[col].width = w
+
+    # Подробная ведомость M3D дополняет привычную таблицу заказчика, сохраняя
+    # исходные колонки и одновременно показывая основания и ограничения расчёта.
+    m3d_rows = [r for r in results if str(r.get("file", "")).lower().endswith((".m3d", ".a3d"))]
+    if m3d_rows:
+        detail = wb.create_sheet("Анализ M3D")
+        detail_headers = ["Файл", "Обозначение", "Наименование", "Материал из модели",
+                          "Габариты детали, мм", "Тип заготовки", "Сортамент", "ГОСТ",
+                          "Размер заготовки", "Припуск, мм", "Масса чистовая, кг",
+                          "Масса заготовки, кг", "Источник рекомендации", "Уверенность",
+                          "Требует подтверждения", "Плотность условная", "Статус / комментарий"]
+        detail.append(detail_headers)
+        for r in sorted(m3d_rows, key=lambda x: _drawing_sort_key(x.get("drawing_no", ""))):
+            detail.append([
+                r.get("file", ""), r.get("drawing_no", ""), r.get("part_name", ""),
+                r.get("material", ""), r.get("dimensions_mm", ""),
+                r.get("recommendation_type", ""), r.get("new_sortament", ""),
+                r.get("standard_gost", ""), r.get("stock_size", ""),
+                r.get("allowance_mm", ""), r.get("clean_mass_kg", ""),
+                r.get("stock_mass_kg", ""), r.get("recommendation_source", "") or r.get("source", ""),
+                r.get("confidence", ""), "Да" if r.get("requires_confirmation") else "Нет",
+                "Да" if r.get("conditional_density") else "Нет",
+                r.get("error", "") or r.get("status", "")])
+        for row_idx, row in enumerate(detail.iter_rows(), 1):
+            for cell in row:
+                cell.font = Font(name="Times New Roman", size=10, bold=(row_idx == 1))
+                cell.border = border
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+        for col, width in enumerate((28, 20, 26, 28, 22, 20, 38, 20, 28, 14, 18, 18, 38, 16, 20, 18, 54), 1):
+            detail.column_dimensions[detail.cell(1, col).column_letter].width = width
     wb.save(save_path)

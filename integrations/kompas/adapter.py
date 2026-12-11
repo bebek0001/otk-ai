@@ -32,7 +32,7 @@ integrations/kompas/adapter.py — чтение материала и массы
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from core import drawing_db
@@ -56,22 +56,6 @@ class KompasReadResult:
     status: str = ""            # "ОК" / "⚠ ..." / "❌ ошибка"
     message: str = ""
     raw_debug: str = ""         # что реально вернул COM — для разбора проблем
-    recommendation: dict = field(default_factory=dict)
-
-
-def _apply_etalon_recommendation(result: KompasReadResult, drawing_no: str,
-                                 material_mark: str, etalon: dict) -> None:
-    """Attach an explicit proposal to the live KOMPAS result, without editing the model."""
-    from types import SimpleNamespace
-    from core.m3d_recommendation import exact_etalon_recommendation
-
-    proposal = exact_etalon_recommendation(
-        SimpleNamespace(drawing_no=drawing_no, material="", material_mark=material_mark), etalon)
-    if proposal["available"]:
-        result.recommendation = proposal
-        result.status = "⚠ рекомендация: подтвердить"
-        result.source = "КОМПАС(live)+эталон (рекомендация)"
-        result.message = proposal["reason"]
 
 
 def _typed_module_from_running_app(app) -> None:
@@ -218,7 +202,6 @@ def read_active_part() -> KompasReadResult:
         result.result_line = etalon.get("result_line", "")
         result.status = "ОК"
         result.message = ""
-        _apply_etalon_recommendation(result, drawing_no, material_mark, etalon)
         return result
 
     # 2) В базе нет. Классификации геометрии (круг/труба/лист) для 3D

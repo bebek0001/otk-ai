@@ -225,10 +225,12 @@ class KompasToolScreen(ctk.CTkFrame):
             "=== OTK AI: чтение активной детали из КОМПАС-3D ===",
             f"Статус: {result.status}",
         ]
+        if result.message:
+            lines.append(result.message)
         lines.append("")
         lines.append(f"Обозначение: {result.drawing_no or '—'}")
         lines.append(f"Наименование: {result.part_name or '—'}")
-        lines.append(f"Материал из активной модели: {result.material_mark or 'не указан'}")
+        lines.append(f"Материал: {result.material_mark or '—'}")
         lines.append(f"Масса, кг: {result.mass_kg if result.mass_kg is not None else '—'}")
         if result.volume_mm3 is not None:
             lines.append(f"Объём, мм³: {result.volume_mm3}")
@@ -239,26 +241,6 @@ class KompasToolScreen(ctk.CTkFrame):
             lines.append("")
             lines.append("Результат из базы эталонов:")
             lines.append(result.result_line)
-        proposal = getattr(result, "recommendation", None) or {}
-        if proposal.get("available"):
-            lines.extend([
-                "",
-                "=== ПРЕДВАРИТЕЛЬНАЯ РЕКОМЕНДАЦИЯ (в модель не записана) ===",
-                f"Сортамент: {proposal.get('stock') or 'не определён'}",
-            ])
-            if proposal.get("stock_size"):
-                lines.append(f"Размер заготовки: {proposal['stock_size']}")
-            if proposal.get("material"):
-                lines.append(f"Кандидат материала: {proposal['material']}")
-            lines.append(f"Уверенность: {proposal.get('confidence') or 'не оценена'}")
-            if proposal.get("source"):
-                lines.append(f"Источник: {proposal['source']}")
-            if proposal.get("reason"):
-                lines.append(f"Основание и следующий шаг: {proposal['reason']}")
-        elif result.message:
-            lines.append("")
-            lines.append("Рекомендация не сформирована:")
-            lines.append(result.message)
         if result.raw_debug:
             lines.append("")
             lines.append("--- Технические детали (для разбора, если что-то не так) ---")

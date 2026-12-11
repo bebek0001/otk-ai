@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from core import step_reader
 
 
@@ -30,6 +32,82 @@ def test_step_geometry_classifier_handles_basic_shapes_and_keeps_profiles_generi
     # двутавром/швеллером/уголком по одним габаритам.
     kind, _, _ = step_reader._detect_shape_type(100, 50, 1000, {"cylinders": []}, 1_000_000)
     assert kind == "Профиль"
+
+
+def test_thick_block_is_not_mislabeled_as_sheet():
+    # Старое правило смотрело только на отношение толщины к самой длинной
+    # стороне и ошибочно называло такие габариты листом.
+    kind, _, _ = step_reader._detect_shape_type(
+        300, 140, 80, {"cylinders": []}, 300 * 140 * 80
+    )
+    assert kind != "Лист"
+
+
+def test_step_cross_section_classifier_recognizes_structural_profiles(tmp_path):
+    pytest.importorskip("OCP")
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.GProp import GProp_GProps
+    from OCP.BRepGProp import BRepGProp
+    from OCP.gp import gp_Pnt
+    from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
+    from OCP.IFSelect import IFSelect_RetDone
+
+    def box(x, y, z, dx, dy, dz):
+        return BRepPrimAPI_MakeBox(gp_Pnt(x, y, z), dx, dy, dz).Shape()
+
+    def fuse(*shapes):
+        shape = shapes[0]
+        for other in shapes[1:]:
+            operation = BRepAlgoAPI_Fuse(shape, other)
+            operation.Build()
+            shape = operation.Shape()
+        return shape
+
+    samples = {
+        "Двутавр": fuse(
+            box(0, 0, 0, 100, 10, 500), box(0, 90, 0, 100, 10, 500),
+            box(45, 10, 0, 10, 80, 500),
+        ),
+        "Швеллер": fuse(
+            box(0, 0, 0, 10, 100, 500), box(10, 0, 0, 40, 10, 500),
+            box(10, 90, 0, 40, 10, 500),
+        ),
+        "УголокНеравн": fuse(box(0, 0, 0, 10, 80, 500), box(0, 0, 0, 50, 10, 500)),
+        "Уголок": fuse(box(0, 0, 0, 10, 50, 500), box(0, 0, 0, 50, 10, 500)),
+        "ТрубаПроф": BRepAlgoAPI_Cut(
+            box(0, 0, 0, 60, 40, 500), box(5, 5, -1, 50, 30, 502)
+        ).Shape(),
+    }
+    for expected, shape in samples.items():
+        section = step_reader._analyze_cross_sections(shape)
+        assert section["shape_type"] == expected
+        assert section["count"] >= 3
+        assert section["confidence"] in {"средняя", "высокая"}
+
+        volume_props = GProp_GProps()
+        BRepGProp.VolumeProperties_s(shape, volume_props)
+        dx, dy, dz = section["width"], section["height"], section["length"]
+        kind, hint, blank_volume = step_reader._detect_shape_type(
+            dx, dy, dz, {"cylinders": []}, volume_props.Mass(), section=section,
+            oriented_dims=sorted((dx, dy, dz), reverse=True),
+        )
+        assert kind == expected
+        assert "STEP" in hint
+        assert blank_volume > 0
+
+    # End-to-end STEP write/read proves the new classifier is wired into the
+    # normal reader and returns the section measurements used by the UI.
+    writer = STEPControl_Writer()
+    writer.Transfer(samples["Двутавр"], STEPControl_AsIs)
+    step_path = tmp_path / "synthetic_beam.step"
+    assert writer.Write(str(step_path)) == IFSelect_RetDone
+    model = step_reader.read_step(str(step_path), density=7850)
+    assert model.shape_type == "Двутавр"
+    assert model.section_count >= 3
+    assert model.shape_confidence == "высокая"
+    assert model.section_area_mm2 > 0
+    assert "без присвоения номера сортамента" in model.stock_size_hint
 
 
 def test_missing_material_reaches_step_recommendation(monkeypatch, tmp_path):
@@ -79,6 +157,83 @@ def test_missing_sortament_with_material_reaches_step_recommendation(monkeypatch
     assert called and result["source"] == "M3D+STEP"
 
 
+def test_unavailable_step_still_fills_result_row():
+    from ui.screens import batch_tool as bt
+
+    result = bt._blank_result("missing.m3d")
+    info = SimpleNamespace(material="", mass_kg=0.8)
+    bt._m3d_unavailable_fallback(result, info, "КОМПАС доступен только на Windows")
+
+    assert result["new_sortament"] == "Тип заготовки определить по геометрии модели"
+    assert result["stock_size"]
+    assert result["stock_mass_kg"].startswith("Не рассчитана")
+    assert result["requires_confirmation"] is True
+    assert result["confidence"] == "низкая"
+    assert "КОМПАС" in result["error"]
+
+
+def test_unknown_step_profile_gets_bounding_blank_not_fake_profile(monkeypatch):
+    from pathlib import Path
+    from ui.screens import batch_tool as bt
+    from core import step_reader
+    from integrations.kompas import client
+
+    class FakeWorker:
+        def step(self, _source, destination):
+            Path(destination).write_bytes(b"step")
+            return {"ok": True}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client, "KompasWorker", FakeWorker)
+    monkeypatch.setattr(step_reader, "read_step", lambda *_a, **_kw: SimpleNamespace(
+        shape_type="Профиль", dx=100.0, dy=50.0, dz=500.0, volume_mm3=1_000_000.0
+    ))
+    result = bt._blank_result("profile.m3d")
+    info = SimpleNamespace(density=None, material="", mass_kg=None)
+
+    assert bt._m3d_step_recommendation("profile.m3d", info, result) is True
+    assert result["stock_size"].startswith("110×60×510")
+    assert "Прямоугольная" in result["new_sortament"]
+    assert result["standard_gost"] == ""
+    assert result["conditional_density"] is True
+    assert result["requires_confirmation"] is True
+
+
+def test_classified_profile_reaches_m3d_table_with_gost_and_confirmation(monkeypatch, tmp_path):
+    from pathlib import Path
+    from ui.screens import batch_tool as bt
+    from core import step_reader
+    from integrations.kompas import client
+
+    class FakeWorker:
+        def step(self, _source, destination):
+            Path(destination).write_bytes(b"step")
+            return {"ok": True}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client, "KompasWorker", FakeWorker)
+    monkeypatch.setattr(step_reader, "read_step", lambda *_a, **_kw: SimpleNamespace(
+        shape_type="Двутавр", dx=100.0, dy=100.0, dz=500.0,
+        length_mm=500.0, width_mm=100.0, thickness_mm=100.0,
+        volume_mm3=100_000.0, blank_volume_mm3=100_000.0,
+        stock_size_hint="Двутавр 100×100 мм по сечению STEP, без номера, A≈200 мм², L=500",
+        shape_confidence="высокая", shape_evidence="Поперечный STEP-срез: 5 из 5 проверок",
+    ))
+    result = bt._blank_result("beam.m3d")
+    info = SimpleNamespace(density=7850, material="Ст3", mass_kg=None)
+
+    assert bt._m3d_step_recommendation("beam.m3d", info, result) is True
+    assert "Двутавр" in result["new_sortament"]
+    assert result["standard_gost"] == "ГОСТ35087-2024"
+    assert result["confidence"] == "средняя"  # nominal size still needs a catalog match
+    assert result["requires_confirmation"] is True
+    assert "номер гост-сортамента" in result["error"].lower()
+
+
 def test_exact_drawing_match_precedes_step(monkeypatch, tmp_path):
     from ui.screens import batch_tool as bt
     from core import m3d_reader
@@ -95,6 +250,33 @@ def test_exact_drawing_match_precedes_step(monkeypatch, tmp_path):
     result = bt.process_one_m3d(str(tmp_path / "part.m3d"))
     assert result["source"] == "M3D+база"
     assert result["stock_size"] == "L=100"
+    assert result["confidence"] == "высокая"
+    assert result["requires_confirmation"] is False
+    assert result["standard_gost"] == "ГОСТ 2590-2006"
+
+
+def test_m3d_excel_has_detailed_recommendation_sheet(tmp_path):
+    from openpyxl import load_workbook
+    from core.client_format import export_client_xlsx
+
+    target = tmp_path / "m3d.xlsx"
+    export_client_xlsx([{
+        "file": "part.m3d", "drawing_no": "1.2", "part_name": "Пластина",
+        "status": "⚠ проверить", "source": "M3D+STEP", "new_sortament": "Лист 5 ГОСТ 19903-2015",
+        "stock_size": "100x200", "stock_mass_kg": "0,9", "clean_mass_kg": "0,7",
+        "dimensions_mm": "200×100×5", "recommendation_type": "Лист",
+        "standard_gost": "ГОСТ 19903-2015", "allowance_mm": 5,
+        "recommendation_source": "OpenCASCADE", "confidence": "средняя",
+        "requires_confirmation": True, "conditional_density": True,
+        "error": "Плотность условная",
+    }], str(target))
+
+    book = load_workbook(target, data_only=True)
+    sheet = book["Анализ M3D"]
+    assert sheet.max_column == 17
+    assert sheet.cell(2, 5).value == "200×100×5"
+    assert sheet.cell(2, 15).value == "Да"
+    assert sheet.cell(2, 16).value == "Да"
 
 
 def test_readonly_exact_lookup_does_not_change_base(monkeypatch, tmp_path):
@@ -126,3 +308,15 @@ def test_step_export_command_is_part_of_worker_protocol():
     })
     assert seen == ["step"]
     assert json.loads(out.getvalue().splitlines()[0])["ok"] is True
+
+
+def test_kompas_stock_hint_argument_is_accepted_and_forwarded(monkeypatch, tmp_path):
+    from ui.screens import batch_tool as bt
+
+    received = []
+    monkeypatch.setattr(bt, "_process_m3d_rows", lambda path, ai, body, bodies: (
+        received.append(body) or []))
+    assert bt.process_files(str(tmp_path / "part.m3d"), stock_hint=(100, 50, 25)) == []
+    assert received == [(100.0, 50.0, 25.0)]
+    assert bt._body_dims_from_hint("100×50×25 мм") == (100.0, 50.0, 25.0)
+    assert bt._body_dims_from_hint("Профиль 60x60x5 ГОСТ 30245-2003") is None

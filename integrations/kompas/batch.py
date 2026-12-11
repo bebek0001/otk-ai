@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
@@ -38,7 +37,6 @@ class BodyResult:
     exact: bool = False          # габарит только по телам (STEP); GetGabarit захватывает и плоскости
     # исполнения модели: [{"index", "marking", "mass_g", "dims", "exact"}], по одному на каждое
     embs: List[dict] = field(default_factory=list)
-    stock_hint: Optional[dict] = None  # предварительный тип заготовки по STEP-топологии
 
 
 @dataclass
@@ -550,11 +548,7 @@ def measure(app, path: str, explore: bool = False) -> BodyResult:
         if not res.embs and res.dims:
             # менеджер недоступен: габарит относится к текущему исполнению, оно известно по обозначению
             try:
-                try:
-                    mass_g = float(top.Mass)
-                except Exception:                              # noqa: BLE001
-                    mass_g = None
-                res.embs = [{"index": 0, "marking": str(top.Marking or ""), "mass_g": mass_g,
+                res.embs = [{"index": 0, "marking": str(top.Marking or ""), "mass_g": None,
                              "dims": res.dims, "exact": bool(res.exact)}]
             except Exception:                                  # noqa: BLE001
                 pass
@@ -565,47 +559,6 @@ def measure(app, path: str, explore: bool = False) -> BodyResult:
             except Exception:                                  # noqa: BLE001
                 n_emb = 1
             _explore_embodiments(doc, top, res.attempts, n_emb)
-        # Reuse the repository's existing KOMPAS→STEP exporter and topology
-        # reader. The temporary STEP is removed automatically; the source M3D
-        # is opened read-only and never saved or overwritten.
-        try:
-            density = None
-            try:
-                from core.m3d_reader import read_m3d
-                model_info = read_m3d(path)
-                density = getattr(model_info, "density", None) if model_info else None
-            except Exception as e:                           # noqa: BLE001
-                res.attempts.append(f"плотность M3D -> {str(e)[:70]}")
-            from integrations.kompas.step_export import export_doc_to_step
-            from core.step_reader import read_step
-            with tempfile.TemporaryDirectory(prefix="otk_ai_step_") as temp_dir:
-                step_path = os.path.join(temp_dir, "stock_analysis.step")
-                exported, export_attempts = export_doc_to_step(app, doc, step_path)
-                res.attempts.extend("STEP экспорт: " + item for item in export_attempts)
-                if exported:
-                    density_kg_m3 = (float(density) * 1000.0 if density and float(density) < 100
-                                     else float(density) if density else 7850.0)
-                    model = read_step(step_path, density=density_kg_m3)
-                    if model and model.shape_type in ("Лист", "Труба", "ТрубаПроф", "Квадрат"):
-                        res.stock_hint = {
-                            "shape_type": model.shape_type,
-                            "stock_size_hint": model.stock_size_hint,
-                            "mass_part_kg": model.mass_part_kg,
-                            "mass_blank_kg": model.mass_blank_kg,
-                            "density_used": model.density_used,
-                            "density_assumed": not bool(density),
-                            "volume_mm3": model.volume_mm3,
-                            "bbox_volume_mm3": model.bbox_volume_mm3,
-                            "dims": [model.dx, model.dy, model.dz],
-                            "confidence": "низкая" if not density else "средняя",
-                        }
-                    else:
-                        res.attempts.append(
-                            "STEP анализ: тип проката не определён по топологии модели")
-                else:
-                    res.attempts.append("STEP анализ пропущен: экспорт не сработал")
-        except Exception as e:                              # noqa: BLE001
-            res.attempts.append(f"STEP анализ не выполнен: {type(e).__name__}: {str(e)[:90]}")
         if res.dims is None:
             res.error = "КОМПАС не отдал габарит тела"
             res.attempts.append("Похожие имена у объекта детали: " + ", ".join(_similar_names(top)))

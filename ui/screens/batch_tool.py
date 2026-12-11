@@ -254,6 +254,14 @@ def _blank_result(path: str) -> dict:
         "source":             "",
         "status":             "ОК",
         "error":              "",
+        "recommendation_source": "",
+        "recommendation_type": "",
+        "standard_gost":       "",
+        "dimensions_mm":       "",
+        "allowance_mm":        "",
+        "confidence":          "",
+        "requires_confirmation": False,
+        "conditional_density": False,
     }
 
 
@@ -771,11 +779,41 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
             if not model:
                 result["error"] = "Временный STEP не удалось прочитать OpenCASCADE"
                 return False
-            supported = {"Лист", "Круг", "Труба", "Квадрат"}
+            supported = {
+                "Лист", "Круг", "Труба", "Квадрат", "ТрубаПроф",
+                "Двутавр", "Швеллер", "Уголок", "УголокНеравн",
+            }
             if model.shape_type not in supported:
-                result["error"] = (f"Тип заготовки неоднозначен ({model.shape_type or 'не определён'}); "
-                                    "точную рекомендацию без анализа профиля выдавать нельзя")
-                return False
+                # Для неизвестного профиля не угадываем сортамент. Даём только
+                # грубую прямоугольную заготовку, которая покрывает bbox детали.
+                side = _m3d_side_allowance()
+                dims = [float(model.dx), float(model.dy), float(model.dz)]
+                blank_dims = [d + 2 * side for d in dims]
+                blank_mass = (blank_dims[0] * blank_dims[1] * blank_dims[2]
+                              / 1e9 * density)
+                part_mass = float(model.volume_mm3) / 1e9 * density
+                result.update({
+                    "new_sortament": "Прямоугольная заготовка, сортамент уточнить",
+                    "zagotovka_full": "Прямоугольная заготовка, сортамент уточнить",
+                    "stock_size": "×".join(f"{v:g}" for v in blank_dims) + " мм (по габариту + припуск)",
+                    "stock_mass_kg": _fmt_blank_mass(blank_mass),
+                    "clean_mass_kg": result.get("clean_mass_kg") or _fmt_mass_ru(part_mass),
+                    "source": "M3D+STEP: габаритная заготовка",
+                    "status": "⚠ проверить",
+                    "recommendation_source": "Габарит STEP; профиль не классифицирован",
+                    "confidence": "низкая",
+                    "conditional_density": not density_known,
+                    "requires_confirmation": True,
+                    "recommendation_type": "Прямоугольная заготовка (резервная оценка)",
+                    "dimensions_mm": f"{model.dx:g}×{model.dy:g}×{model.dz:g}",
+                    "standard_gost": "",
+                    "allowance_mm": side,
+                    "error": (f"Профиль «{model.shape_type or 'не определён'}» не классифицирован. "
+                              "Показана габаритная заготовка без утверждения типа сортамента; "
+                              "обязательно подтвердите профиль и размеры." +
+                              (" Плотность 7850 кг/м³ условная." if not density_known else "")),
+                })
+                return True
             calc = compute_blank_from_step_model(
                 model, "", "", density, _m3d_side_allowance(), "STEP из временной копии M3D"
             )
@@ -790,14 +828,38 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
                 result["clean_mass_kg"] = _fmt_mass_ru(calc["mass_part_kg"])
             result["source"] = "M3D+STEP"
             result["status"] = "⚠ проверить"
-            result["recommendation_source"] = "Геометрия STEP, OpenCASCADE и сортаментные правила"
-            result["confidence"] = "низкая" if model.shape_type == "Труба" else "средняя"
+            result["recommendation_source"] = (
+                f"{getattr(model, 'shape_evidence', '') or 'Геометрия STEP, OpenCASCADE'}; "
+                "семейство сортамента по ГОСТ"
+            )
+            confidence = getattr(model, "shape_confidence", "средняя") or "средняя"
+            # Geometry may be classified with high confidence while the exact
+            # nominal row is still absent from our structured GOST catalog.
+            # Keep the recommendation confidence aligned with that limitation.
+            if (model.shape_type in {"Двутавр", "Швеллер", "Уголок", "УголокНеравн", "ТрубаПроф"}
+                    and confidence == "высокая"):
+                confidence = "средняя"
+            result["confidence"] = confidence
             result["conditional_density"] = not density_known
             result["requires_confirmation"] = True
+            result["recommendation_type"] = {
+                "УголокНеравн": "Уголок неравнополочный",
+                "ТрубаПроф": "Труба профильная",
+            }.get(model.shape_type, model.shape_type)
+            result["dimensions_mm"] = f"{model.dx:g}×{model.dy:g}×{model.dz:g}"
+            gost_match = re.search(r"ГОСТ\s*[0-9][0-9.\-]*", calc["stock_desc"], re.I)
+            result["standard_gost"] = gost_match.group(0) if gost_match else ""
+            result["allowance_mm"] = _m3d_side_allowance()
             density_note = "плотность условная 7850 кг/м³" if not density_known else f"плотность {density:g} кг/м³ из M3D"
+            profile_note = (
+                " Номер ГОСТ-сортамента по измеренному сечению автоматически не присвоен; "
+                "сверьте номинальный профиль и припуски по таблице ГОСТ."
+                if model.shape_type in {"Двутавр", "Швеллер", "Уголок", "УголокНеравн", "ТрубаПроф"}
+                else ""
+            )
             result["error"] = (f"Рекомендация по геометрии STEP; уверенность: {result['confidence']}; "
                                 f"обязательное подтверждение технологом; {density_note}. "
-                                "Материал по геометрии не определялся.")
+                                "Материал по геометрии не определялся." + profile_note)
             return True
     except Exception as e:  # noqa: BLE001
         logger.warn(f"M3D STEP-анализ {os.path.basename(m3d_path)}: {e}")
@@ -812,6 +874,25 @@ def _fmt_blank_mass(v) -> str:
     return format(q.normalize(), "f").replace(".", ",") if q != q.to_integral() else str(int(q))
 
 
+def _m3d_unavailable_fallback(result: dict, info, reason: str) -> None:
+    """Оставляет в строке полезный следующий шаг, когда геометрию прочитать нельзя."""
+    material = str(getattr(info, "material", "") or "").strip()
+    part_mass = getattr(info, "mass_kg", None)
+    result["new_sortament"] = material or "Тип заготовки определить по геометрии модели"
+    result["zagotovka_full"] = result["new_sortament"]
+    result["stock_size"] = "Размеры уточнить по габариту детали в КОМПАС"
+    result["stock_mass_kg"] = "Не рассчитана: геометрия недоступна"
+    result["clean_mass_kg"] = result.get("clean_mass_kg") or _fmt_mass_ru(part_mass)
+    result["source"] = "M3D: требуется подтверждение"
+    result["status"] = "⚠ проверить"
+    result["recommendation_source"] = "Свойства M3D; STEP-анализ недоступен"
+    result["recommendation_type"] = "Уточнить по геометрии"
+    result["confidence"] = "низкая"
+    result["requires_confirmation"] = True
+    result["error"] = (f"Предварительно: {result['zagotovka_full']}; {result['stock_size']}. "
+                        f"Обязательно подтвердить тип и размер. Причина: {reason}")
+
+
 def _fill_from_stock(result: dict, card: dict, stock, info) -> None:
     """Строка по заготовке, прочитанной из самой модели."""
     mat_show = re.sub(r"\s*;\s*", "/ ", (card.get("material") or "").strip())
@@ -819,6 +900,13 @@ def _fill_from_stock(result: dict, card: dict, stock, info) -> None:
     result["zagotovka_full"] = mat_show
     result["drawing_sortament"] = ""          # то же самое уже в «Заготовка»
     result["stock_size"] = stock.size_text
+    result["recommendation_type"] = stock.section or ("Лист" if stock.kind == "sheet" else "")
+    result["recommendation_source"] = stock.method or "Свойства M3D и габариты модели"
+    result["confidence"] = "средняя" if stock.method else "низкая"
+    result["requires_confirmation"] = True
+    result["allowance_mm"] = _m3d_side_allowance()
+    gost_match = re.search(r"ГОСТ\s*[0-9][0-9.\-]*", mat_show, re.I)
+    result["standard_gost"] = gost_match.group(0) if gost_match else ""
     if stock.blank_mass_kg is not None:
         result["stock_mass_kg"] = _fmt_blank_mass(stock.blank_mass_kg)
     result["source"] = "КОМПАС" if "КОМПАС" in (stock.method or "") else "M3D"
@@ -903,6 +991,11 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
             result["stock_mass_kg"]  = stock_mass
             result["zagotovka_full"] = new_sortament
             result["source"]         = "M3D+база"
+            result["recommendation_source"] = "Точное совпадение обозначения в drawing_db.json"
+            result["confidence"] = "высокая"
+            result["requires_confirmation"] = False
+            gost_match = re.search(r"ГОСТ\s*[0-9][0-9.\-]*", new_sortament, re.I)
+            result["standard_gost"] = gost_match.group(0) if gost_match else ""
             if etalon.get("source") == "excel_import" and etalon.get("mass_clean_kg"):
                 result["clean_mass_kg"] = _fmt_mass_ru(etalon.get("mass_clean_kg"))
             return result
@@ -915,6 +1008,9 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
 
         if M3D_USE_BASE and _apply_analog(result, card, m3d_path):
             result["source"] = "M3D+аналог"
+            result["recommendation_source"] = "Похожая эталонная деталь (аналог)"
+            result["confidence"] = "низкая"
+            result["requires_confirmation"] = True
             return result
 
         stock = None
@@ -944,10 +1040,9 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
         if stock is None and not has_sortament:
             if _m3d_step_recommendation(m3d_path, info, result):
                 return result
-            result["status"] = "⚠ нет марки / заготовка не определена"
-            result["source"] = "M3D"
-            if not result.get("error"):
-                result["error"] = "Материал и сортамент не указаны; геометрическая рекомендация не получена"
+            _m3d_unavailable_fallback(
+                result, info, result.get("error") or "Материал и сортамент не указаны"
+            )
             return result
         if (stock is not None and stock.kind == "lin" and info.mass_kg
                 and stock.blank_mass_kg and stock.blank_mass_kg < 0.3 * info.mass_kg):
@@ -963,6 +1058,8 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
                 trace.step("припуск", f"+{side:g} мм на сторону (+{2 * side:g} на размер): "
                            f"{raw_stock.size_text} -> {stock.size_text}")
             _fill_from_stock(result, card, stock, info)
+            if body:
+                result["dimensions_mm"] = "×".join(f"{float(v):g}" for v in body)
             mm, bm = info.mass_kg, raw_stock.blank_mass_kg
             if est_note:
                 result["status"] = "⚠ проверить"
@@ -981,13 +1078,9 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
             result["_stock"] = raw_stock
             return result
 
-        mat_show = re.sub(r"\s*;\s*", "/ ", card["material"])
-        result["new_sortament"] = mat_show
-        result["zagotovka_full"] = mat_show
-        result["drawing_sortament"] = ""
-        result["status"] = "⚠ нет длины"
-        result["error"] = "Размер заготовки по модели однозначно не определён"
-        result["source"] = "M3D"
+        _m3d_unavailable_fallback(
+            result, info, "Размер заготовки по модели однозначно не определён"
+        )
 
     except Exception as e:
         result["status"] = "❌ ошибка"
@@ -1128,11 +1221,44 @@ def _cdw_fallback(m3d_path: str, row: dict) -> dict:
     return row
 
 
-def process_files(path: str, use_ai: bool = False, body=None, bodies=None) -> list:
+def _body_dims_from_hint(stock_hint):
+    """Совместимость с вызывающим кодом вкладки КОМПАС.
+
+    Принимаем только явно переданные три габарита; строковый сортамент или
+    произвольный объект не интерпретируем как геометрию.
+    """
+    if isinstance(stock_hint, dict):
+        for key in ("body", "dims", "dimensions", "gabarit"):
+            if stock_hint.get(key) is not None:
+                got = _body_dims_from_hint(stock_hint[key])
+                if got:
+                    return got
+        return None
+    if hasattr(stock_hint, "dims"):
+        return _body_dims_from_hint(getattr(stock_hint, "dims"))
+    if isinstance(stock_hint, (tuple, list)) and len(stock_hint) == 3:
+        try:
+            dims = tuple(float(v) for v in stock_hint)
+            return dims if all(v > 0 for v in dims) else None
+        except (TypeError, ValueError):
+            return None
+    if isinstance(stock_hint, str):
+        m = re.fullmatch(
+            r"\s*(\d+(?:[.,]\d+)?)\s*[xх×]\s*(\d+(?:[.,]\d+)?)\s*[xх×]\s*(\d+(?:[.,]\d+)?)\s*мм?\s*",
+            stock_hint, re.I)
+        if m:
+            return tuple(float(v.replace(",", ".")) for v in m.groups())
+    return None
+
+
+def process_files(path: str, use_ai: bool = False, body=None, bodies=None,
+                  stock_hint=None) -> list:
     """Строки таблицы для одного файла. Модель с исполнениями (-01, -02)
     даёт строку на каждое исполнение, остальные файлы одну строку."""
     if _source_kind(path) != "m3d":
         return [process_one_file(path, use_ai)]
+    if body is None:
+        body = _body_dims_from_hint(stock_hint)
     rows = [_cdw_fallback(path, r) for r in _process_m3d_rows(path, use_ai, body, bodies)]
     if use_ai:
         rows = [_ai_review(path, r) for r in rows]
@@ -1682,6 +1808,10 @@ class BatchToolScreen(ctk.CTkFrame):
             ("Масса заг.",        9),
             ("Масса чист.",       9),
             ("Источник",         12),
+            ("Габариты, мм",     15),
+            ("Припуск, мм",       9),
+            ("Уверенность",       9),
+            ("Подтвердить",       9),
         ]
         for ci, (hname, _) in enumerate(self._col_cfg):
             ctk.CTkLabel(hdr, text=hname, font=ctk.CTkFont(size=11, weight="bold"),
@@ -1933,10 +2063,14 @@ class BatchToolScreen(ctk.CTkFrame):
             r.get("stock_mass_kg", ""),
             r.get("clean_mass_kg", ""),
             src if r["status"] == "ОК" else r["status"],
+            r.get("dimensions_mm", ""),
+            r.get("allowance_mm", ""),
+            r.get("confidence", ""),
+            "Да" if r.get("requires_confirmation") else "Нет",
         ]
 
         bg = ctk.CTkFrame(self.scroll, fg_color=row_color, corner_radius=6)
-        bg.grid(row=idx, column=0, columnspan=10, sticky="ew", padx=4, pady=2)
+        bg.grid(row=idx, column=0, columnspan=len(self._col_cfg), sticky="ew", padx=4, pady=2)
 
         for ci, (val, (_, w)) in enumerate(zip(values, self._col_cfg)):
             ctk.CTkLabel(bg, text=val, font=ctk.CTkFont(size=11),
