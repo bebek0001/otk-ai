@@ -74,28 +74,74 @@ def api_names(obj, pattern: str, limit: int = 50) -> List[str]:
     return sorted(n for n in names if pat.search(str(n)) and not str(n).startswith("_"))[:limit]
 
 
+def _save_as_step_api7(doc3d, out_path: str, attempts: List[str]) -> bool:
+    """Export a KOMPAS API7 3D document using its documented STEP method."""
+    try:
+        params = doc3d.AdditionFormatParam()
+        if params is None:
+            raise RuntimeError("AdditionFormatParam вернул пустой объект")
+        init = getattr(params, "Init", None)
+        if callable(init):
+            init()
+        params.format = 3  # format_STEP
+        saved = doc3d.SaveAsToAdditionFormat(out_path, params)
+        if saved and _is_step(out_path):
+            attempts.append("IKompasDocument3D.SaveAsToAdditionFormat(STEP) -> успех")
+            return True
+        attempts.append(
+            "IKompasDocument3D.SaveAsToAdditionFormat(STEP) -> "
+            + ("КОМПАС вернул отказ" if not saved else "созданный файл не распознан как STEP")
+        )
+    except Exception as e:  # noqa: BLE001
+        attempts.append(
+            f"IKompasDocument3D.SaveAsToAdditionFormat(STEP) -> "
+            f"ошибка: {type(e).__name__}: {str(e)[:180]}"
+        )
+    return False
+
+
 def export_doc_to_step(app, doc, out_path: str):
-    """Сохраняет ОТКРЫТЫЙ документ в STEP (для пакетной обработки). Пробует те же
-    способы, что и export_active_to_step. Возвращает (успех, список попыток)."""
+    """Сохраняет ОТКРЫТЫЙ документ в STEP, используя штатный API7 и резервные варианты."""
     attempts: List[str] = []
     try:
         if os.path.exists(out_path):
             os.remove(out_path)
-    except Exception:                                      # noqa: BLE001
+    except Exception:  # noqa: BLE001
         pass
+
+    # Официальный API7 путь: IKompasDocument3D.AdditionFormatParam +
+    # SaveAsToAdditionFormat(format_STEP=3). Проверяем заголовок, чтобы не
+    # принять родной формат M3D с расширением .step за успешный экспорт.
+    doc3d = None
     try:
-        doc.SaveAs(out_path)
-        if _is_step(out_path):
-            attempts.append("doc.SaveAs(path) -> успех (STEP)")
+        from win32com.client import CastTo
+        from .adapter import _typed_module_from_running_app
+        _typed_module_from_running_app(app)
+        doc3d = CastTo(doc, "IKompasDocument3D")
+        if _save_as_step_api7(doc3d, out_path, attempts):
             return True, attempts
-        attempts.append("doc.SaveAs(path) -> файл не STEP: "
-                        + (_head_text(out_path) if _file_ready(out_path) else "файл не появился"))
+    except Exception as e:  # noqa: BLE001
+        attempts.append(f"API7 IKompasDocument3D -> ошибка: {type(e).__name__}: {str(e)[:180]}")
+
+    # Older KOMPAS builds may also support one of these automation methods.
+    for label, obj, method_name in (
+        ("doc.SaveAs(path)", doc, "SaveAs"),
+        ("doc3d.SaveToSTEP(path)", doc3d, "SaveToSTEP"),
+        ("doc3d.ksSaveToSTEP(path)", doc3d, "ksSaveToSTEP"),
+    ):
         try:
-            os.remove(out_path)
-        except Exception:                                  # noqa: BLE001
-            pass
-    except Exception as e:                                 # noqa: BLE001
-        attempts.append(f"doc.SaveAs(path) -> ошибка: {str(e)[:100]}")
+            method = getattr(obj, method_name, None) if obj is not None else None
+            if callable(method):
+                method(out_path)
+                if _is_step(out_path):
+                    attempts.append(label + " -> успех (STEP)")
+                    return True, attempts
+                attempts.append(label + " -> файл не распознан как STEP")
+            else:
+                attempts.append(label + " -> метод отсутствует")
+        except Exception as e:  # noqa: BLE001
+            attempts.append(f"{label} -> ошибка: {type(e).__name__}: {str(e)[:180]}")
+
     try:
         converter = getattr(app, "Converter3D", None)
         if converter is not None:
@@ -103,41 +149,13 @@ def export_doc_to_step(app, doc, out_path: str):
             if _is_step(out_path):
                 attempts.append("app.Converter3D.Export3DToSTEP -> успех")
                 return True, attempts
-            attempts.append("app.Converter3D.Export3DToSTEP -> файл не STEP")
+            attempts.append("app.Converter3D.Export3DToSTEP -> файл не распознан как STEP")
         else:
-            attempts.append("app.Converter3D -> нет такого свойства")
-    except Exception as e:                                 # noqa: BLE001
-        attempts.append(f"app.Converter3D.Export3DToSTEP -> ошибка: {str(e)[:100]}")
-    try:
-        from win32com.client import CastTo
-        from .adapter import _typed_module_from_running_app
-        _typed_module_from_running_app(app)
-        doc3d = CastTo(doc, "IKompasDocument3D")
-        method = getattr(doc3d, "ksSaveToSTEP", None) or getattr(doc3d, "SaveToSTEP", None)
-        if method is not None:
-            method(out_path)
-            if _is_step(out_path):
-                attempts.append("IKompasDocument3D.(ks)SaveToSTEP -> успех")
-                return True, attempts
-            attempts.append("IKompasDocument3D.(ks)SaveToSTEP -> файл не STEP")
-        else:
-            attempts.append("IKompasDocument3D -> нет метода (ks)SaveToSTEP")
-    except Exception as e:                                 # noqa: BLE001
-        attempts.append(f"IKompasDocument3D.(ks)SaveToSTEP -> ошибка: {str(e)[:100]}")
-    pat = r"step|stp|export|convert|save|format|iges|acis"
-    for label, obj in (("app", app), ("doc", doc)):
-        attempts.append(f"имена {label}: " + ", ".join(api_names(obj, pat)))
-    try:
-        from win32com.client import CastTo
-        from .adapter import _typed_module_from_running_app
-        _typed_module_from_running_app(app)
-        attempts.append("имена doc3d: " + ", ".join(api_names(CastTo(doc, "IKompasDocument3D"), pat)))
-        conv = app.Converter
-        attempts.append("тип app.Converter: " + type(conv).__name__)
-    except Exception as e:                                 # noqa: BLE001
-        attempts.append(f"имена doc3d -> ошибка: {str(e)[:90]}")
-    return False, attempts
+            attempts.append("app.Converter3D -> свойство отсутствует")
+    except Exception as e:  # noqa: BLE001
+        attempts.append(f"app.Converter3D.Export3DToSTEP -> ошибка: {type(e).__name__}: {str(e)[:180]}")
 
+    return False, attempts
 
 def export_active_to_step(out_path: str) -> StepExportResult:
     """Экспортирует активный 3D-документ уже запущенного КОМПАСа в STEP."""
