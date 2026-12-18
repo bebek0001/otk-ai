@@ -771,7 +771,20 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
             finally:
                 worker.close()
             if not exported.get("ok") or not os.path.isfile(step_path):
-                result["error"] = "STEP-анализ недоступен: " + str(exported.get("error") or "ошибка экспорта")
+                attempts = [str(x) for x in (exported.get("attempts") or [])]
+                # Preserve the exact COM method failures in the user-data log so
+                # an unsupported KOMPAS API route is diagnosable from the next run.
+                try:
+                    from integrations.kompas.batch import _write_log_file
+                    detail = " | ".join(attempts) or str(exported.get("error") or "ошибка экспорта")
+                    _write_log_file(
+                        f"STEP экспорт не выполнен: {os.path.basename(m3d_path)}: {detail}"
+                    )
+                except Exception:
+                    pass
+                result["error"] = "STEP-анализ недоступен: " + str(
+                    exported.get("error") or "ошибка экспорта"
+                )
                 return False
             density_known = bool(info.density)
             density = float(info.density) if density_known else DEFAULT_DENSITY
