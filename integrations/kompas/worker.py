@@ -22,6 +22,28 @@ from dataclasses import asdict
 from typing import Callable, Dict, IO, Optional
 
 
+def _cleanup_temp_dir(path: str, retries: int = 12, delay: float = 0.1) -> bool:
+    """Remove a KOMPAS temporary copy after COM releases its file handle.
+
+    On Windows, Close(0) can return before the kernel releases the M3D file.
+    Retry transient sharing violations and never let cleanup mask a successful
+    STEP export or replace its useful error response.
+    """
+    import shutil
+    import time
+
+    for attempt in range(max(1, retries)):
+        try:
+            shutil.rmtree(path)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            if attempt + 1 < max(1, retries):
+                time.sleep(max(0.0, delay))
+    return not os.path.exists(path)
+
+
 def _handlers() -> Dict[str, Callable[[dict], dict]]:
     from integrations.kompas import batch as kb
 
@@ -48,34 +70,46 @@ def _handlers() -> Dict[str, Callable[[dict], dict]]:
 
         source = os.path.abspath(req["path"])
         target = os.path.abspath(req["out_path"])
-        with tempfile.TemporaryDirectory(prefix="otk_m3d_") as td:
+        td = tempfile.mkdtemp(prefix="otk_m3d_")
+        doc = None
+        attempts = []
+        try:
             copied = os.path.join(td, os.path.basename(source))
             shutil.copy2(source, copied)
-            doc = None
-            attempts = []
+            app = state["session"].app if state["session"] is not None else None
+            if app is None:
+                ses = kb.KompasSession().__enter__()
+                state["session"] = ses
+                app = ses.app
+            if app is None:
+                return {"error": state["session"].error or "КОМПАС не запустился"}
             try:
-                app = state["session"].app if state["session"] is not None else None
-                if app is None:
-                    ses = kb.KompasSession().__enter__()
-                    state["session"] = ses
-                    app = ses.app
-                if app is None:
-                    return {"error": state["session"].error or "КОМПАС не запустился"}
+                doc = app.Documents.Open(copied, False, True)
+            except Exception:
+                doc = app.Documents.Open(copied)
+            if doc is None:
+                return {"error": "КОМПАС не открыл временную копию модели"}
+            ok, attempts = export_doc_to_step(app, doc, target)
+            return {"ok": ok, "path": target if ok else "", "attempts": attempts,
+                    "error": "" if ok else "Не удалось экспортировать модель в STEP"}
+        finally:
+            if doc is not None:
                 try:
-                    doc = app.Documents.Open(copied, False, True)
+                    doc.Close(0)
                 except Exception:
-                    doc = app.Documents.Open(copied)
-                if doc is None:
-                    return {"error": "КОМПАС не открыл временную копию модели"}
-                ok, attempts = export_doc_to_step(app, doc, target)
-                return {"ok": ok, "path": target if ok else "", "attempts": attempts,
-                        "error": "" if ok else "Не удалось экспортировать модель в STEP"}
-            finally:
-                if doc is not None:
-                    try:
-                        doc.Close(0)
-                    except Exception:
-                        pass
+                    pass
+                # COM may release the document file a little after Close returns.
+                doc = None
+                try:
+                    import pythoncom
+                    pythoncom.PumpWaitingMessages()
+                except Exception:
+                    pass
+            if not _cleanup_temp_dir(td):
+                try:
+                    sys.stderr.write(f"Не удалось сразу удалить временную копию M3D: {td}\\n")
+                except Exception:
+                    pass
 
     def close(_req: dict) -> dict:
         ses = state["session"]
