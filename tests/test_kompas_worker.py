@@ -67,3 +67,39 @@ def test_serve_protocol_and_handler_errors():
     assert "RuntimeError" in lines[1]["error"] and lines[1]["id"] == 2
     assert lines[2]["id"] == 3 and "error" in lines[2]
     assert lines[3]["id"] == 4 and closed
+
+
+def test_temp_m3d_cleanup_retries_windows_file_lock(tmp_path, monkeypatch):
+    import shutil
+
+    temp_dir = tmp_path / "otk_m3d_locked"
+    temp_dir.mkdir()
+    (temp_dir / "model.m3d").write_text("temporary", encoding="utf-8")
+    real_rmtree = shutil.rmtree
+    calls = {"count": 0}
+
+    def locked_then_released(path, *args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] < 3:
+            raise PermissionError(32, "file is being used by another process", str(path))
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", locked_then_released)
+    assert worker._cleanup_temp_dir(str(temp_dir), retries=4, delay=0) is True
+    assert calls["count"] == 3
+    assert not temp_dir.exists()
+
+
+def test_temp_m3d_cleanup_does_not_raise_when_windows_keeps_lock(tmp_path, monkeypatch):
+    import shutil
+
+    temp_dir = tmp_path / "otk_m3d_still_locked"
+    temp_dir.mkdir()
+    monkeypatch.setattr(
+        shutil, "rmtree",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            PermissionError(32, "file is being used by another process")
+        ),
+    )
+    assert worker._cleanup_temp_dir(str(temp_dir), retries=2, delay=0) is False
+
