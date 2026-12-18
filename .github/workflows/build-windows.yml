@@ -6,6 +6,7 @@ on:
       - test/m3d-sortament-recommendation-windows
       - codex/m3d-ai-assistant-batch
       - feature/step-cross-section-recognition
+      - fix/m3d-step-temp-cleanup
   workflow_dispatch:
 
 jobs:
