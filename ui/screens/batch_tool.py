@@ -1081,12 +1081,14 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
             stock = m3d_stock.read_stock(m3d_path, info.material, info.mass_kg, info.density)
         if stock is None and stock_hint:
             stock = m3d_stock.stock_from_step_hint(stock_hint, info.density)
-        if (stock is not None and stock_hint
-                and str(stock.method or "").startswith("теоретическая рекомендация")
-                and info.mass_kg and stock.blank_mass_kg):
+        if (stock is not None and info.mass_kg and stock.blank_mass_kg):
             ratio = stock.blank_mass_kg / info.mass_kg
             if not 0.98 <= ratio <= 2.5:
-                trace.step("STEP-рекомендация", f"масса заготовки/детали {ratio:.2f} вне диапазона 0,98–2,50; предложение отклонено")
+                trace.step(
+                    "проверка массы",
+                    f"масса заготовки/детали {ratio:.2f} вне диапазона 0,98–2,50; "
+                    "габаритная рекомендация отклонена"
+                )
                 stock = None
         # Когда в модели нет распознанного сортамента, используем цепочку COM → STEP → OCP.
         # Геометрия может подсказать форму и размер заготовки, но не марку материала.
@@ -1595,13 +1597,21 @@ def export_to_excel(results: list, save_path: str) -> None:
 
         sortament = r.get("new_sortament", "") if _show_sortament(r) else r.get("error", "")
 
+        unresolved = str(r.get("status", "")).startswith(("⚠", "❌"))
+        size_value = r.get("stock_size", "")
+        blank_mass_value = r.get("stock_mass_kg", "")
+        if unresolved and not size_value:
+            size_value = "Не определено"
+        if unresolved and not blank_mass_value:
+            blank_mass_value = "Не определена"
+
         values = {
             "A": i,
             "B": r.get("drawing_no", ""),
             "C": r.get("part_name", ""),
             "D": sortament,
-            "E": r.get("stock_size", ""),
-            "F": r.get("stock_mass_kg", ""),
+            "E": size_value,
+            "F": blank_mass_value,
             "G": r.get("clean_mass_kg", ""),
             "H": src if r["status"] == "ОК" else r["status"],
         }
