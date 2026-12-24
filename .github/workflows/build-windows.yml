@@ -7,6 +7,7 @@ on:
       - codex/m3d-ai-assistant-batch
       - feature/step-cross-section-recognition
       - fix/m3d-step-temp-cleanup
+      - experiment/continue-from-95c949b
   workflow_dispatch:
 
 jobs:
