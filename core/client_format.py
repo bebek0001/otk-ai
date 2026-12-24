@@ -46,14 +46,31 @@ def _zagotovka(r: Dict[str, Any]) -> str:
 
 
 def _size(r: Dict[str, Any]) -> str:
+    """Чистые размеры без названия сортамента, единиц и пояснений."""
     size = str(r.get("stock_size", "") or "").strip()
     if not size:
         return ""
-    if re.match(r"[A-Za-zА-Яа-яЁё]{3,}", size):          # уже "Шестигранник 24, L=150"
-        return size
-    head = re.split(r"\s*ГОСТ", r.get("new_sortament", ""))[0].strip()
-    return f"{head}, {size}" if head else size
 
+    # Common STEP recommendation strings → concise dimensions only.
+    m = re.search(r"Круг\s*(\d+(?:[.,]\d+)?)\s*,?\s*L\s*=\s*(\d+(?:[.,]\d+)?)", size, re.I)
+    if m:
+        return f"Ø{m.group(1)}×{m.group(2)}"
+    m = re.search(r"Труба\s*(\d+(?:[.,]\d+)?\s*[xхXХ]\s*\d+(?:[.,]\d+)?)\s*,?\s*L\s*=\s*(\d+(?:[.,]\d+)?)", size, re.I)
+    if m:
+        section = re.sub(r"\s*[xхXХ]\s*", "×", m.group(1))
+        return f"{section}×{m.group(2)}"
+    m = re.search(r"Лист\s*(\d+(?:[.,]\d+)?)\s*,\s*(\d+(?:[.,]\d+)?)\s*[xхXХ]\s*(\d+(?:[.,]\d+)?)", size, re.I)
+    if m:
+        return f"{m.group(2)}×{m.group(3)}×{m.group(1)}"
+
+    size = re.sub(r"\s*\([^)]*\)\s*$", "", size)
+    size = re.sub(r"(?i)^\s*(?:H\s*[xхXХ]\s*L\s*=|размер\s*=)\s*", "", size)
+    size = re.sub(r"(?i)\bL\s*=\s*", "", size)
+    size = re.sub(r"(?i)\bмм\b", "", size)
+    size = re.sub(r"\s*[xхXХ]\s*", "×", size)
+    size = size.replace(",", " ")
+    size = re.sub(r"\s+", " ", size).strip(" ;")
+    return size
 
 def _drawing_sort_key(drawing_no: str):
     """Натуральная сортировка по номеру чертежа; без номера — в конец."""
