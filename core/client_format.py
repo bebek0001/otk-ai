@@ -88,10 +88,21 @@ def rows_for_client(results: List[Dict[str, Any]], include_errors: bool = True):
         # сортамент из штампа CDW точен, даже если размер заготовки не найден
         stamp_only = (r.get("status") == "⚠ нет длины" and r.get("source") in ("CDW", "M3D", "КОМПАС")
                       and bool(r.get("new_sortament")))
+        has_recommendation = bool(
+            r.get("new_sortament") or r.get("stock_size") or r.get("stock_mass_kg")
+        )
+        show_stock = ok or stamp_only or has_recommendation
+        stock = _zagotovka(r) if show_stock and r.get("new_sortament") else ""
+        size = _size(r) if show_stock and r.get("stock_size") else ""
+        blank_mass = _mass(r.get("stock_mass_kg")) if show_stock and r.get("stock_mass_kg") else ""
+        if not stock:
+            stock = "Не определено"
+        if not size:
+            size = "Не определено"
+        if not blank_mass:
+            blank_mass = "Не определена"
         row = [i, r.get("drawing_no", ""), r.get("part_name", ""),
-               _zagotovka(r) if (ok or stamp_only) else "", _size(r) if ok else "",
-               _mass(r.get("stock_mass_kg")) if ok else "",
-               _mass(r.get("clean_mass_kg"))]
+               stock, size, blank_mass, _mass(r.get("clean_mass_kg"))]
         if include_errors:
             # предложения программы (аналог, контур, длина по размерам) остаются
             # помеченными: технолог видит, что ответ не подтверждён, а импорт
@@ -141,13 +152,16 @@ def export_client_xlsx(results: List[Dict[str, Any]], save_path: str,
                           "Требует подтверждения", "Плотность условная", "Статус / комментарий"]
         detail.append(detail_headers)
         for r in sorted(m3d_rows, key=lambda x: _drawing_sort_key(x.get("drawing_no", ""))):
+            stock_name = r.get("new_sortament") or "Не определено"
+            blank_size = r.get("stock_size") or "Не определено"
+            blank_mass = r.get("stock_mass_kg") or "Не определена"
             detail.append([
                 r.get("file", ""), r.get("drawing_no", ""), r.get("part_name", ""),
                 r.get("material", ""), r.get("dimensions_mm", ""),
-                r.get("recommendation_type", ""), r.get("new_sortament", ""),
-                r.get("standard_gost", ""), r.get("stock_size", ""),
+                r.get("recommendation_type", ""), stock_name,
+                r.get("standard_gost", ""), blank_size,
                 r.get("allowance_mm", ""), r.get("clean_mass_kg", ""),
-                r.get("stock_mass_kg", ""), r.get("recommendation_source", "") or r.get("source", ""),
+                blank_mass, r.get("recommendation_source", "") or r.get("source", ""),
                 r.get("confidence", ""), "Да" if r.get("requires_confirmation") else "Нет",
                 "Да" if r.get("conditional_density") else "Нет",
                 r.get("error", "") or r.get("status", "")])

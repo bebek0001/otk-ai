@@ -804,44 +804,30 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
                 "Двутавр", "Швеллер", "Уголок", "УголокНеравн",
             }
             if model.shape_type not in supported:
-                # Для неизвестного профиля не угадываем сортамент. Даём только
-                # грубую прямоугольную заготовку, которая покрывает bbox детали.
-                side = _m3d_side_allowance()
-                dims = [float(model.dx), float(model.dy), float(model.dz)]
-                blank_dims = [d + 2 * side for d in dims]
-                blank_mass = (blank_dims[0] * blank_dims[1] * blank_dims[2]
-                              / 1e9 * density)
-                part_mass = float(model.volume_mm3) / 1e9 * density
-                part_mass = float(info.mass_kg or (float(model.volume_mm3) / 1e9 * density))
-                ratio = blank_mass / part_mass if part_mass > 0 else None
-                ratio_note = (
-                    f" Расчётный прямоугольный блок тяжелее детали в {ratio:.1f} раза; "
-                    "проверьте, не подходит ли профильный прокат."
-                    if ratio is not None and ratio > 4.0 else ""
+                # STEP bbox does not identify a purchasable assortment. Never
+                # publish the bounding box as a rectangular stock recommendation.
+                result["clean_mass_kg"] = (
+                    result.get("clean_mass_kg")
+                    or _fmt_mass_ru(info.mass_kg or model.mass_part_kg or 0)
                 )
-                material = re.sub(r"\s*;\s*", " / ", str(info.material or "").strip())
-                result.update({
-                    "new_sortament": "Прямоугольник",
-                    "zagotovka_full": "Прямоугольник" + (f" / {material}" if material else ""),
-                    "stock_size": "×".join(f"{v:g}" for v in blank_dims),
-                    "stock_mass_kg": _fmt_blank_mass(blank_mass),
-                    "clean_mass_kg": result.get("clean_mass_kg") or _fmt_mass_ru(part_mass),
-                    "source": "M3D+STEP: габаритная заготовка",
-                    "status": "⚠ проверить",
-                    "recommendation_source": "Габарит STEP; профиль не классифицирован",
-                    "confidence": "низкая",
-                    "conditional_density": not density_known,
-                    "requires_confirmation": True,
-                    "recommendation_type": "Прямоугольник",
-                    "dimensions_mm": f"{model.dx:g}×{model.dy:g}×{model.dz:g}",
-                    "standard_gost": "",
-                    "allowance_mm": side,
-                    "error": (f"Профиль «{model.shape_type or 'не определён'}» не классифицирован. "
-                              "Предложен прямоугольный прокат по габариту; "
-                              "подтвердите тип, размеры и наличие." + ratio_note +
-                              (" Плотность 7850 кг/м³ условная." if not density_known else "")),
-                })
-                return True
+                result["recommendation_source"] = (
+                    "Габарит STEP; точное сечение профиля не распознано"
+                )
+                result["recommendation_type"] = "Требуется определить профиль"
+                result["confidence"] = "низкая"
+                result["conditional_density"] = not density_known
+                result["requires_confirmation"] = True
+                result["dimensions_mm"] = (
+                    f"{model.dx:g}×{model.dy:g}×{model.dz:g}"
+                )
+                result["standard_gost"] = ""
+                result["error"] = (
+                    f"Тип сечения «{model.shape_type or 'не определён'}» "
+                    "не распознан. Габариты детали не являются размером проката; "
+                    "стандартный типоразмер не назначен."
+                    + (" Плотность 7850 кг/м³ условная." if not density_known else "")
+                )
+                return False
             calc = compute_blank_from_step_model(
                 model, "", "", density, _m3d_side_allowance(), "STEP из временной копии M3D"
             )
