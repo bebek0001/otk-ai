@@ -77,26 +77,40 @@ def _handlers() -> Dict[str, Callable[[dict], dict]]:
         try:
             copied = os.path.join(td, os.path.basename(source))
             shutil.copy2(source, copied)
-            app = state["session"].app if state["session"] is not None else None
+            session = state["session"]
+            app = session.app if session is not None else None
             if app is None:
-                ses = kb.KompasSession().__enter__()
-                state["session"] = ses
-                app = ses.app
+                session = kb.KompasSession().__enter__()
+                state["session"] = session
+                app = session.app
             if app is None:
                 return {"error": state["session"].error or "КОМПАС не запустился"}
-            try:
-                doc = app.Documents.Open(copied, False, True)
-            except Exception:
-                doc = app.Documents.Open(copied)
-            if doc is None:
-                return {"error": "КОМПАС не открыл временную копию модели"}
+
+            # API5 exposes Document3D().Open(), not API7's app.Documents.Open().
+            # Keep the fallback export on the same COM API selected by session.
+            api5 = bool(getattr(session, "api5", False))
+            if api5:
+                doc = app.Document3D()
+                if not doc or not doc.Open(copied, True):
+                    return {"error": "КОМПАС API5 не открыл временную копию модели"}
+            else:
+                try:
+                    doc = app.Documents.Open(copied, False, True)
+                except Exception:
+                    doc = app.Documents.Open(copied)
+                if doc is None:
+                    return {"error": "КОМПАС не открыл временную копию модели"}
+
             ok, attempts = export_doc_to_step(app, doc, target)
             return {"ok": ok, "path": target if ok else "", "attempts": attempts,
                     "error": "" if ok else "Не удалось экспортировать модель в STEP"}
         finally:
             if doc is not None:
                 try:
-                    doc.Close(0)
+                    if state["session"] is not None and state["session"].api5:
+                        doc.close()
+                    else:
+                        doc.Close(0)
                 except Exception:
                     pass
                 # COM may release the document file a little after Close returns.
