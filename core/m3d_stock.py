@@ -510,6 +510,119 @@ def estimate_from_mass(dims, material: str, mass_kg: Optional[float], density=No
     return st
 
 
+def recommend_from_catalog_geometry(part_name, dims, material, mass_kg, density=None,
+                                   side_allowance_mm: float = 5.0) -> Optional[Stock]:
+    """Conservative candidate search for round bars and channels.
+
+    Catalog ranges act as filters; exact sizes come from the GOST nominal table
+    already used by the app. A candidate is returned only when geometry and
+    mass both fit. Market availability remains unconfirmed.
+    """
+    try:
+        ds = [float(v) for v in dims]
+    except (TypeError, ValueError):
+        return None
+    if len(ds) != 3 or min(ds) <= 0 or not mass_kg or mass_kg <= 0:
+        return None
+
+    try:
+        from core.paths import PROJECT_ROOT
+        import json
+        catalog_path = PROJECT_ROOT / "data" / "purchasing_catalog.json"
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        entries = catalog.get("sheets", {}).get("Позиции каталога", [])
+    except Exception:  # noqa: BLE001
+        return None
+
+    def market_entry(stock_type):
+        return next((row for row in entries
+                     if row.get("stock_type") == stock_type
+                     and row.get("record_status") == "market_range"), None)
+
+    def range_has_grade(entry, value):
+        grades = str((entry or {}).get("material_mark") or "").casefold()
+        if not grades:
+            return True
+        key = re.sub(r"[^0-9а-яa-z]", "", str(value or "").casefold())
+        if not key:
+            return False
+        return any(re.sub(r"[^0-9а-яa-z]", "", token.casefold()) in key
+                   for token in grades.split(";") if token.strip())
+
+    name = str(part_name or "").casefold().replace("ё", "е")
+    rho = _rho(density)
+    side = max(0.0, float(side_allowance_mm or 0.0))
+    long_dim = max(ds)
+    cross = sorted(d for d in ds if d != long_dim)
+    if len(cross) != 2:
+        cross = sorted(ds)[:2]
+    candidates = []
+
+    # Rotational parts: use the nominal round size that covers the measured
+    # diameter, then add allowance only to cut length.
+    round_words = ("винт", "пинол", "вал", "ось", "болт", "шпилька", "палец")
+    round_range = market_entry("Круг")
+    if (any(word in name for word in round_words)
+            and max(cross) > 0
+            and abs(cross[0] - cross[1]) / max(cross) <= 0.05
+            and long_dim >= 1.8 * max(cross)):
+        try:
+            from core.engine import pick_round_diameter
+            grade_match = re.search(
+                r"(?<![а-яa-z0-9])(?:ст3(?:сп|пс|кп)?|09г2с|45)(?![а-яa-z0-9])",
+                str(material or "").casefold()
+            )
+            if round_range and grade_match and range_has_grade(round_range, grade_match.group(0)):
+                diameter = float(pick_round_diameter(max(cross)))
+                length = _up(long_dim + 2.0 * side)
+                mass = _lin_mass("round", f"Круг {diameter:g}", [diameter], length, rho)
+                ratio = mass / float(mass_kg) if mass else 0.0
+                if 0.98 <= ratio <= 2.5:
+                    candidates.append((ratio, Stock(
+                        "lin", l_mm=length,
+                        section=f"Круг {diameter:g} ГОСТ 2590-2006",
+                        blank_mass_kg=mass,
+                        method=("теоретическая рекомендация: диапазон каталога "
+                                f"{round_range.get('supplier_or_source', 'рынка')} + "
+                                "номинал ГОСТ 2590-2006; точный SKU не подтверждён")
+                    ))))
+        except Exception:  # noqa: BLE001
+            pass
+
+    # Channel candidates require an exact height match and a mass per metre
+    # compatible with the measured part. Never use a generic bounding box.
+    channel_range = market_entry("Швеллер")
+    if ("попереч" in name and channel_range and 32 <= min(cross) <= 115
+            and 50 <= max(cross) <= 400):
+        h = max(cross)
+        try:
+            from core.engine import SHVELLER_KG_PER_M
+            profile_no = min(SHVELLER_KG_PER_M, key=lambda n: abs(n * 10.0 - h))
+            if abs(profile_no * 10.0 - h) <= max(3.0, h * 0.02):
+                length = _up(long_dim + 2.0 * side)
+                per_m = SHVELLER_KG_PER_M[profile_no]
+                mass = round(per_m * length / 1000.0, 6)
+                ratio = mass / float(mass_kg) if mass else 0.0
+                if 0.98 <= ratio <= 2.5:
+                    nearby = [row for row in entries
+                              if row.get("stock_type") == "Швеллер"
+                              and row.get("record_status") == "observed_in_app_data"
+                              and str(profile_no) in str(row.get("section_or_size", ""))]
+                    series = "У" if nearby and "У" in str(nearby[0].get("section_or_size", "")) else "П"
+                    candidates.append((ratio, Stock(
+                        "lin", l_mm=length,
+                        section=f"Швеллер {profile_no:g}{series} ГОСТ 8240-97",
+                        blank_mass_kg=mass,
+                        method=("теоретическая рекомендация: геометрия и масса детали; "
+                                f"диапазон каталога {channel_range.get('supplier_or_source', 'рынка')} "
+                                "+ номинал ГОСТ 8240-97; наличие типоразмера не подтверждено")
+                    ))))
+        except Exception:  # noqa: BLE001
+            pass
+
+    return min(candidates, key=lambda item: (item[0], item[1].blank_mass_kg))[1] if candidates else None
+
+
 def with_allowance(stock: Optional[Stock], side_mm: float) -> Optional[Stock]:
     """Заготовка с припуском на обработку: side_mm на каждую обрабатываемую поверхность,
     то есть +2*side_mm к каждому размеру (длине L и ширине H листа, длине сортового проката).

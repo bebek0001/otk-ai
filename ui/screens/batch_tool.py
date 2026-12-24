@@ -804,6 +804,21 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
                 "Двутавр", "Швеллер", "Уголок", "УголокНеравн",
             }
             if model.shape_type not in supported:
+                catalog_stock = m3d_stock.recommend_from_catalog_geometry(
+                    result.get("part_name"), [model.dx, model.dy, model.dz],
+                    info.material, info.mass_kg, info.density,
+                    _m3d_side_allowance()
+                )
+                if catalog_stock is not None:
+                    _fill_from_stock(result, card, catalog_stock, info)
+                    result["recommendation_source"] = catalog_stock.method
+                    result["confidence"] = "средняя"
+                    result["requires_confirmation"] = True
+                    result["error"] = (
+                        "Подобран стандартный профиль по габаритам и массе; "
+                        "сверьте материал и наличие у поставщика."
+                    )
+                    return True
                 # STEP bbox does not identify a purchasable assortment. Never
                 # publish the bounding box as a rectangular stock recommendation.
                 result["clean_mass_kg"] = (
