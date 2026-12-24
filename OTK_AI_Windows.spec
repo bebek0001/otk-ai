@@ -18,6 +18,8 @@ binaries = []
 hiddenimports = [
     # работа с КОМПАС идёт в отдельном процессе этого же exe (--kompas-worker)
     "integrations.kompas.worker", "integrations.kompas.client", "integrations.kompas.batch",
+    # Модуль подключается локальным импортом из рабочих функций; явно включаем в frozen-сборку.
+    "core.m3d_stock",
     "pythoncom", "pywintypes", "win32com", "win32com.client",
 ]
 
