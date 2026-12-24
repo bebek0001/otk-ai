@@ -131,7 +131,7 @@ def _save_as_step_api5_transfer(doc3d, out_path: str, attempts: List[str]) -> bo
 
 
 def export_doc_to_step(app, doc, out_path: str):
-    """Сохраняет ОТКРЫТЫЙ документ в STEP, используя штатный API7 и резервные варианты."""
+    """Экспортирует уже открытый документ. Возвращает (успех, список попыток)."""
     attempts: List[str] = []
     try:
         if os.path.exists(out_path):
@@ -139,9 +139,35 @@ def export_doc_to_step(app, doc, out_path: str):
     except Exception:  # noqa: BLE001
         pass
 
-    # Официальный API7 путь: IKompasDocument3D.AdditionFormatParam +
-    # SaveAsToAdditionFormat(format_STEP=3). Проверяем заголовок, чтобы не
-    # принять родной формат M3D с расширением .step за успешный экспорт.
+    # A batch opened through KOMPAS.Application.5 already holds the API5
+    # ksDocument3D Automation object. Call its exporter directly: converting
+    # it back through API7/TransferInterface fails on KOMPAS 22 installations.
+    if type(doc).__name__ == "ksDocument3D":
+        try:
+            params = doc.AdditionFormatParam()
+            if params is None:
+                raise RuntimeError("КОМПАС не вернул AdditionFormatParam")
+            init = getattr(params, "Init", None)
+            if callable(init):
+                init()
+            params.format = 3  # format_STEP, AP203
+            result = doc.SaveAsToAdditionFormat(out_path, params)
+            if result and _is_step(out_path):
+                attempts.append("API5 ksDocument3D.SaveAsToAdditionFormat(STEP) -> успех")
+                return True, attempts
+            attempts.append(
+                "API5 ksDocument3D.SaveAsToAdditionFormat(STEP) -> "
+                + ("КОМПАС вернул отказ" if not result else "созданный файл не STEP")
+            )
+        except Exception as e:  # noqa: BLE001
+            attempts.append(
+                "API5 ksDocument3D.SaveAsToAdditionFormat(STEP) -> "
+                f"ошибка: {type(e).__name__}: {str(e)[:220]}"
+            )
+        return False, attempts
+
+    # API7's generated wrapper may expose SaveAsToAdditionFormat but omit its
+    # parameter factory. Try the normal API7 interface, then its API5 twin.
     doc3d = None
     try:
         from win32com.client import CastTo
@@ -153,43 +179,8 @@ def export_doc_to_step(app, doc, out_path: str):
     except Exception as e:  # noqa: BLE001
         attempts.append(f"API7 IKompasDocument3D -> ошибка: {type(e).__name__}: {str(e)[:180]}")
 
-    # API7's generated wrapper can expose SaveAsToAdditionFormat without the
-    # factory for its parameters. In that case obtain the API5 IDocument3D via
-    # TransferInterface, where AdditionFormatParam is available.
     if doc3d is not None and _save_as_step_api5_transfer(doc3d, out_path, attempts):
         return True, attempts
-
-    # Older KOMPAS builds may also support one of these automation methods.
-    for label, obj, method_name in (
-        ("doc.SaveAs(path)", doc, "SaveAs"),
-        ("doc3d.SaveToSTEP(path)", doc3d, "SaveToSTEP"),
-        ("doc3d.ksSaveToSTEP(path)", doc3d, "ksSaveToSTEP"),
-    ):
-        try:
-            method = getattr(obj, method_name, None) if obj is not None else None
-            if callable(method):
-                method(out_path)
-                if _is_step(out_path):
-                    attempts.append(label + " -> успех (STEP)")
-                    return True, attempts
-                attempts.append(label + " -> файл не распознан как STEP")
-            else:
-                attempts.append(label + " -> метод отсутствует")
-        except Exception as e:  # noqa: BLE001
-            attempts.append(f"{label} -> ошибка: {type(e).__name__}: {str(e)[:180]}")
-
-    try:
-        converter = getattr(app, "Converter3D", None)
-        if converter is not None:
-            converter.Export3DToSTEP(doc, out_path)
-            if _is_step(out_path):
-                attempts.append("app.Converter3D.Export3DToSTEP -> успех")
-                return True, attempts
-            attempts.append("app.Converter3D.Export3DToSTEP -> файл не распознан как STEP")
-        else:
-            attempts.append("app.Converter3D -> свойство отсутствует")
-    except Exception as e:  # noqa: BLE001
-        attempts.append(f"app.Converter3D.Export3DToSTEP -> ошибка: {type(e).__name__}: {str(e)[:180]}")
 
     return False, attempts
 
