@@ -100,6 +100,40 @@ def _save_as_step_api7(doc3d, out_path: str, attempts: List[str]) -> bool:
     return False
 
 
+def _save_as_step_api5_transfer(doc3d, out_path: str, attempts: List[str]) -> bool:
+    """Export through API5's IDocument3D, which owns AdditionFormatParam.
+
+    Some API7 wrappers expose SaveAsToAdditionFormat but do not expose its
+    AdditionFormatParam factory. KOMPAS documents that factory on API5's
+    ksDocument3D; TransferInterface converts the same open document safely.
+    """
+    try:
+        from win32com.client import Dispatch
+        api5 = Dispatch("KOMPAS.Application.5")
+        # ksAPI5Auto=1, o3d_document=103 (KOMPAS API5 enums).
+        doc5 = api5.TransferInterface(doc3d, 1, 103)
+        if doc5 is None:
+            raise RuntimeError("TransferInterface вернул пустой IDocument3D")
+        params = doc5.AdditionFormatParam()
+        if params is None:
+            raise RuntimeError("AdditionFormatParam вернул пустой объект")
+        params.format = 3  # format_STEP
+        saved = doc5.SaveAsToAdditionFormat(out_path, params)
+        if saved and _is_step(out_path):
+            attempts.append("API5 TransferInterface + SaveAsToAdditionFormat(STEP) -> успех")
+            return True
+        attempts.append(
+            "API5 TransferInterface + SaveAsToAdditionFormat(STEP) -> "
+            + ("КОМПАС вернул отказ" if not saved else "файл не распознан как STEP")
+        )
+    except Exception as e:  # noqa: BLE001
+        attempts.append(
+            "API5 TransferInterface + SaveAsToAdditionFormat(STEP) -> "
+            f"ошибка: {type(e).__name__}: {str(e)[:180]}"
+        )
+    return False
+
+
 def export_doc_to_step(app, doc, out_path: str):
     """Сохраняет ОТКРЫТЫЙ документ в STEP, используя штатный API7 и резервные варианты."""
     attempts: List[str] = []
@@ -122,6 +156,12 @@ def export_doc_to_step(app, doc, out_path: str):
             return True, attempts
     except Exception as e:  # noqa: BLE001
         attempts.append(f"API7 IKompasDocument3D -> ошибка: {type(e).__name__}: {str(e)[:180]}")
+
+    # API7's generated wrapper can expose SaveAsToAdditionFormat without the
+    # factory for its parameters. In that case obtain the API5 IDocument3D via
+    # TransferInterface, where AdditionFormatParam is available.
+    if doc3d is not None and _save_as_step_api5_transfer(doc3d, out_path, attempts):
+        return True, attempts
 
     # Older KOMPAS builds may also support one of these automation methods.
     for label, obj, method_name in (
