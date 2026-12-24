@@ -44,6 +44,7 @@ from core import confirm_queue
 from core.assistant import store as assistant_store
 from core import mass_check
 from core import trace
+from core import m3d_stock
 
 
 def _apply_mass_check(result: dict, path: str, ex) -> None:
