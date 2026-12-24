@@ -819,7 +819,7 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
                     "проверьте, не подходит ли профильный прокат."
                     if ratio is not None and ratio > 4.0 else ""
                 )
-                material = re.sub(r"\\s*;\\s*", " / ", str(info.material or "").strip())
+                material = re.sub(r"\s*;\s*", " / ", str(info.material or "").strip())
                 result.update({
                     "new_sortament": "Прямоугольник",
                     "zagotovka_full": "Прямоугольник" + (f" / {material}" if material else ""),
