@@ -812,10 +812,18 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
                 blank_mass = (blank_dims[0] * blank_dims[1] * blank_dims[2]
                               / 1e9 * density)
                 part_mass = float(model.volume_mm3) / 1e9 * density
+                part_mass = float(info.mass_kg or (float(model.volume_mm3) / 1e9 * density))
+                ratio = blank_mass / part_mass if part_mass > 0 else None
+                ratio_note = (
+                    f" Расчётный прямоугольный блок тяжелее детали в {ratio:.1f} раза; "
+                    "проверьте, не подходит ли профильный прокат."
+                    if ratio is not None and ratio > 4.0 else ""
+                )
+                material = re.sub(r"\\s*;\\s*", " / ", str(info.material or "").strip())
                 result.update({
-                    "new_sortament": "Прямоугольная заготовка, сортамент уточнить",
-                    "zagotovka_full": "Прямоугольная заготовка, сортамент уточнить",
-                    "stock_size": "×".join(f"{v:g}" for v in blank_dims) + " мм (по габариту + припуск)",
+                    "new_sortament": "Прямоугольник",
+                    "zagotovka_full": "Прямоугольник" + (f" / {material}" if material else ""),
+                    "stock_size": "×".join(f"{v:g}" for v in blank_dims),
                     "stock_mass_kg": _fmt_blank_mass(blank_mass),
                     "clean_mass_kg": result.get("clean_mass_kg") or _fmt_mass_ru(part_mass),
                     "source": "M3D+STEP: габаритная заготовка",
@@ -824,19 +832,26 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
                     "confidence": "низкая",
                     "conditional_density": not density_known,
                     "requires_confirmation": True,
-                    "recommendation_type": "Прямоугольная заготовка (резервная оценка)",
+                    "recommendation_type": "Прямоугольник",
                     "dimensions_mm": f"{model.dx:g}×{model.dy:g}×{model.dz:g}",
                     "standard_gost": "",
                     "allowance_mm": side,
                     "error": (f"Профиль «{model.shape_type or 'не определён'}» не классифицирован. "
-                              "Показана габаритная заготовка без утверждения типа сортамента; "
-                              "обязательно подтвердите профиль и размеры." +
+                              "Предложен прямоугольный прокат по габариту; "
+                              "подтвердите тип, размеры и наличие." + ratio_note +
                               (" Плотность 7850 кг/м³ условная." if not density_known else "")),
                 })
                 return True
             calc = compute_blank_from_step_model(
                 model, "", "", density, _m3d_side_allowance(), "STEP из временной копии M3D"
             )
+            part_mass = float(info.mass_kg or calc.get("mass_part_kg") or 0)
+            if part_mass > 0 and calc.get("mass_blank_kg", 0) < part_mass * 0.98:
+                result["error"] = (
+                    f"Масса стандартного проката ({calc.get('mass_blank_kg', 0):.3f} кг) "
+                    f"меньше массы детали ({part_mass:.3f} кг); предложение отклонено."
+                )
+                return False
             if not calc.get("ok"):
                 result["error"] = "Тип заготовки неоднозначен: " + calc.get("message", "")[:150]
                 return False
