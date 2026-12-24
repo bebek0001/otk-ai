@@ -2,7 +2,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 from pathlib import Path
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 project_dir = Path(SPECPATH)
 
@@ -22,6 +22,9 @@ hiddenimports = [
     "core.m3d_stock",
     "pythoncom", "pywintypes", "win32com", "win32com.client",
 ]
+
+# Весь пакет core используется через локальные и отложенные импорты.
+hiddenimports += collect_submodules("core")
 
 # CustomTkinter: темы, шрифты и ресурсы
 ctk_datas, ctk_binaries, ctk_imports = collect_all(

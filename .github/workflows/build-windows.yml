@@ -50,7 +50,7 @@ jobs:
       - name: Smoke test imports
         shell: pwsh
         run: |
-          python -c "import sklearn, scipy, numpy; from core.assistant import model; from core import cdw_dims, mass_check; print('ok', sklearn.__version__, scipy.__version__, numpy.__version__)"
+          python -c "import sklearn, scipy, numpy; from core.assistant import model; from core import cdw_dims, mass_check; import core.m3d_stock; print('ok', sklearn.__version__, scipy.__version__, numpy.__version__, core.m3d_stock.__file__)"
 
       - name: Unit tests (не блокируют сборку)
         shell: pwsh
