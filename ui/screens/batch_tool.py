@@ -763,7 +763,14 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
     from core.engine import compute_blank_from_step_model
 
     try:
-        with tempfile.TemporaryDirectory(prefix="otk_m3d_step_") as td:
+        # On Windows, KOMPAS/OpenCASCADE may keep a handle to the exported STEP
+        # briefly after analysis.  TemporaryDirectory's default cleanup raises
+        # PermissionError in that case, which used to discard an otherwise
+        # successful recommendation and replace it with the no-geometry fallback.
+        # Ignore only cleanup failures; export/read errors still follow the normal
+        # error path, and the OS can remove the leftover temp file later.
+        with tempfile.TemporaryDirectory(
+                prefix="otk_m3d_step_", ignore_cleanup_errors=True) as td:
             step_path = os.path.join(td, "recommendation.step")
             worker = KompasWorker()
             try:
@@ -891,10 +898,12 @@ def _m3d_unavailable_fallback(result: dict, info, reason: str) -> None:
     """Оставляет в строке полезный следующий шаг, когда геометрию прочитать нельзя."""
     material = str(getattr(info, "material", "") or "").strip()
     part_mass = getattr(info, "mass_kg", None)
-    result["new_sortament"] = material or "Тип заготовки определить по геометрии модели"
-    result["zagotovka_full"] = result["new_sortament"]
-    result["stock_size"] = "Размеры уточнить по габариту детали в КОМПАС"
-    result["stock_mass_kg"] = "Не рассчитана: геометрия недоступна"
+    # A material grade is not an assortment. Keep the assortment/size/mass
+    # fields empty so Excel cannot present the grade as a duplicated stock pick.
+    result["new_sortament"] = ""
+    result["zagotovka_full"] = ""
+    result["stock_size"] = ""
+    result["stock_mass_kg"] = ""
     result["clean_mass_kg"] = result.get("clean_mass_kg") or _fmt_mass_ru(part_mass)
     result["source"] = "M3D: требуется подтверждение"
     result["status"] = "⚠ проверить"
@@ -902,8 +911,8 @@ def _m3d_unavailable_fallback(result: dict, info, reason: str) -> None:
     result["recommendation_type"] = "Уточнить по геометрии"
     result["confidence"] = "низкая"
     result["requires_confirmation"] = True
-    result["error"] = (f"Предварительно: {result['zagotovka_full']}; {result['stock_size']}. "
-                        f"Обязательно подтвердить тип и размер. Причина: {reason}")
+    result["error"] = (f"Материал из M3D: {material or 'не указан'}; сортамент, размер "
+                        f"и масса заготовки не определены. Причина: {reason}")
 
 
 def _fill_from_stock(result: dict, card: dict, stock, info) -> None:
