@@ -585,7 +585,7 @@ def recommend_from_catalog_geometry(part_name, dims, material, mass_kg, density=
                         method=("теоретическая рекомендация: диапазон каталога "
                                 f"{round_range.get('supplier_or_source', 'рынка')} + "
                                 "номинал ГОСТ 2590-2006; точный SKU не подтверждён")
-                    ))))
+                    )))
         except Exception:  # noqa: BLE001
             pass
 
@@ -616,7 +616,7 @@ def recommend_from_catalog_geometry(part_name, dims, material, mass_kg, density=
                         method=("теоретическая рекомендация: геометрия и масса детали; "
                                 f"диапазон каталога {channel_range.get('supplier_or_source', 'рынка')} "
                                 "+ номинал ГОСТ 8240-97; наличие типоразмера не подтверждено")
-                    ))))
+                    )))
         except Exception:  # noqa: BLE001
             pass
 
