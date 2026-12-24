@@ -18,14 +18,17 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
 from core import logger
 
 PROG_IDS = [
-    ("API7", "KOMPAS.Application.7"),
+    # KOMPAS 22's API5 Automation interface is the reliable route for both
+    # GetGabarit and AdditionFormatParam; API7 remains the fallback.
     ("API5", "KOMPAS.Application.5"),
+    ("API7", "KOMPAS.Application.7"),
 ]
 
 
@@ -37,6 +40,7 @@ class BodyResult:
     exact: bool = False          # габарит только по телам (STEP); GetGabarit захватывает и плоскости
     # исполнения модели: [{"index", "marking", "mass_g", "dims", "exact"}], по одному на каждое
     embs: List[dict] = field(default_factory=list)
+    stock_hint: Optional[dict] = None  # предварительный тип заготовки по STEP-топологии
 
 
 @dataclass
@@ -514,37 +518,53 @@ def read_embodiments(doc, attempts: List[str]) -> List[dict]:
     return out
 
 
-def measure(app, path: str, explore: bool = False) -> BodyResult:
+def measure(app, path: str, explore: bool = False, api5: bool = False) -> BodyResult:
     """Открывает модель в КОМПАС (только чтение, скрыто) и читает габарит тела."""
     res = BodyResult()
     doc = None
     try:
-        docs = app.Documents
-        try:
-            doc = docs.Open(path, False, True)
-        except Exception as e:                                 # noqa: BLE001
-            res.attempts.append(f"Documents.Open(path, False, True) -> ошибка: {str(e)[:80]}")
-            doc = docs.Open(path)
+        doc_for_read = None
+        if api5:
+            doc = app.Document3D()
+            if not doc or not doc.Open(path, True):
+                res.error = "КОМПАС API5 не открыл модель"
+                return res
+            doc_for_read = app.TransferInterface(doc, 2, 103)
+            top = doc.GetPart(-1)
+            res.attempts.append("API5 Document3D.Open + GetPart(-1) -> успех")
+        else:
+            docs = app.Documents
+            try:
+                doc = docs.Open(path, False, True)
+            except Exception as e:                                 # noqa: BLE001
+                res.attempts.append(f"Documents.Open(path, False, True) -> ошибка: {str(e)[:80]}")
+                doc = docs.Open(path)
+            if doc is None:
+                res.error = "КОМПАС не открыл модель"
+                return res
+            doc_for_read = doc
+            top = None
+            try:
+                from .api5 import as_api5_automation
+                doc5 = as_api5_automation(doc, "ksDocument3D")
+                top = as_api5_automation(doc5.GetPart(-1), "ksPart")
+            except Exception as e:                                 # noqa: BLE001
+                res.attempts.append(f"API5 TransferInterface/GetPart(-1) -> ошибка: {str(e)[:100]}")
+                try:
+                    from win32com.client import CastTo
+                    from .adapter import _typed_module_from_running_app
+                    _typed_module_from_running_app(app)
+                    top = CastTo(doc, "IKompasDocument3D").TopPart
+                except Exception as e2:                            # noqa: BLE001
+                    res.attempts.append(f"TopPart через IKompasDocument3D -> ошибка: {str(e2)[:80]}")
         if doc is None:
             res.error = "КОМПАС не открыл модель"
             return res
-        top = None
-        try:
-            from win32com.client import CastTo
-            from .adapter import _typed_module_from_running_app
-            _typed_module_from_running_app(app)
-            top = CastTo(doc, "IKompasDocument3D").TopPart
-        except Exception as e:                                 # noqa: BLE001
-            res.attempts.append(f"TopPart через IKompasDocument3D -> ошибка: {str(e)[:80]}")
-            try:
-                top = doc.TopPart
-            except Exception as e2:                            # noqa: BLE001
-                res.attempts.append(f"doc.TopPart -> ошибка: {str(e2)[:80]}")
         if top is None:
             res.error = "Не удалось получить деталь из документа"
             return res
         res.dims, res.exact = read_body(top, res.attempts)
-        res.embs = read_embodiments(doc, res.attempts)
+        res.embs = read_embodiments(doc_for_read, res.attempts)
         if not res.embs and res.dims:
             # менеджер недоступен: габарит относится к текущему исполнению, оно известно по обозначению
             try:
@@ -558,7 +578,46 @@ def measure(app, path: str, explore: bool = False) -> BodyResult:
                 n_emb = len(embodiments(path)) or 1
             except Exception:                                  # noqa: BLE001
                 n_emb = 1
-            _explore_embodiments(doc, top, res.attempts, n_emb)
+            explore_top = doc_for_read.TopPart if api5 else top
+            _explore_embodiments(doc_for_read, explore_top, res.attempts, n_emb)
+        # Analyze STEP while this same KOMPAS document is open. This used to
+        # produce the usable sheet/section recommendations; the newer code
+        # dropped stock_hint and attempted a second export through a broken API7 path.
+        try:
+            density = None
+            try:
+                from core.m3d_reader import read_m3d
+                model_info = read_m3d(path)
+                density = getattr(model_info, "density", None) if model_info else None
+            except Exception as e:  # noqa: BLE001
+                res.attempts.append(f"плотность M3D -> {str(e)[:70]}")
+            from integrations.kompas.step_export import export_doc_to_step
+            from core.step_reader import read_step
+            with tempfile.TemporaryDirectory(prefix="otk_ai_step_", ignore_cleanup_errors=True) as temp_dir:
+                step_path = os.path.join(temp_dir, "stock_analysis.step")
+                exported, export_attempts = export_doc_to_step(app, doc, step_path)
+                res.attempts.extend("STEP экспорт: " + item for item in export_attempts)
+                if exported:
+                    rho = (float(density) * 1000.0 if density and float(density) < 100
+                           else float(density) if density else 7850.0)
+                    model = read_step(step_path, density=rho)
+                    if model and model.shape_type in ("Лист", "Труба", "ТрубаПроф", "Квадрат"):
+                        res.stock_hint = {
+                            "shape_type": model.shape_type,
+                            "stock_size_hint": model.stock_size_hint,
+                            "mass_part_kg": model.mass_part_kg,
+                            "mass_blank_kg": model.mass_blank_kg,
+                            "density_used": model.density_used,
+                            "density_assumed": not bool(density),
+                            "volume_mm3": model.volume_mm3,
+                            "bbox_volume_mm3": model.bbox_volume_mm3,
+                            "dims": [model.dx, model.dy, model.dz],
+                            "confidence": "низкая" if not density else "средняя",
+                        }
+                    else:
+                        res.attempts.append("STEP анализ: тип проката не определён по топологии модели")
+        except Exception as e:  # noqa: BLE001
+            res.attempts.append(f"STEP анализ не выполнен: {type(e).__name__}: {str(e)[:90]}")
         if res.dims is None:
             res.error = "КОМПАС не отдал габарит тела"
             res.attempts.append("Похожие имена у объекта детали: " + ", ".join(_similar_names(top)))
@@ -567,7 +626,10 @@ def measure(app, path: str, explore: bool = False) -> BodyResult:
     finally:
         if doc is not None:
             try:
-                doc.Close(0)                                   # без сохранения
+                if api5:
+                    doc.close()
+                else:
+                    doc.Close(0)                               # без сохранения
             except Exception:                                  # noqa: BLE001
                 pass
     return res
@@ -579,6 +641,7 @@ class KompasSession:
     def __init__(self) -> None:
         self.app = None
         self.error = ""
+        self.api5 = False
 
     def __enter__(self) -> "KompasSession":
         info = detect()
@@ -588,9 +651,15 @@ class KompasSession:
         try:
             import win32com.client as wc
             try:
-                self.app = wc.DispatchEx(info.prog_id)          # отдельный процесс
+                raw_app = wc.DispatchEx(info.prog_id)           # отдельный процесс
             except Exception:                                  # noqa: BLE001
-                self.app = wc.Dispatch(info.prog_id)
+                raw_app = wc.Dispatch(info.prog_id)
+            self.api5 = info.api == "API5"
+            if self.api5:
+                from .api5 import wrap_api5_kompas_object
+                self.app = wrap_api5_kompas_object(raw_app)
+            else:
+                self.app = raw_app
             for attr, val in (("Visible", False), ("HideMessage", 1)):
                 try:
                     setattr(self.app, attr, val)
@@ -616,7 +685,7 @@ class KompasSession:
     def body(self, path: str, explore: bool = False) -> BodyResult:
         if self.app is None:
             return BodyResult(error=self.error or "КОМПАС недоступен")
-        return measure(self.app, os.path.abspath(path), explore)
+        return measure(self.app, os.path.abspath(path), explore, self.api5)
 
 
 def _write_log_file(text: str) -> None:

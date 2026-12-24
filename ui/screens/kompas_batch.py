@@ -178,9 +178,11 @@ class KompasBatchPanel(ctk.CTkFrame):
                                 if dims else "ответ без габарита"))
                         kb.log_result(path, kb.BodyResult(
                             dims=tuple(dims) if dims else None, exact=exact, error=resp.get("error", ""),
-                            attempts=resp.get("attempts") or [], embs=resp.get("embs") or []))
+                            attempts=resp.get("attempts") or [], embs=resp.get("embs") or [],
+                            stock_hint=resp.get("stock_hint")))
                     try:
-                        rows = bt.process_files(path, use_ai=False, body=body, bodies=bodies)
+                        rows = bt.process_files(path, use_ai=False, body=body, bodies=bodies,
+                                               stock_hint=resp.get("stock_hint") if kompas_ok else None)
                     except Exception as e:                     # noqa: BLE001
                         logger.error(f"Пакет КОМПАС: {path}: {e}")
                         r = bt._blank_result(path)

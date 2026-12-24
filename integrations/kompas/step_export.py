@@ -108,12 +108,8 @@ def _save_as_step_api5_transfer(doc3d, out_path: str, attempts: List[str]) -> bo
     ksDocument3D; TransferInterface converts the same open document safely.
     """
     try:
-        from win32com.client import Dispatch
-        api5 = Dispatch("KOMPAS.Application.5")
-        # ksAPI5Auto=1, o3d_document=103 (KOMPAS API5 enums).
-        doc5 = api5.TransferInterface(doc3d, 1, 103)
-        if doc5 is None:
-            raise RuntimeError("TransferInterface вернул пустой IDocument3D")
+        from .api5 import as_api5_automation
+        doc5 = as_api5_automation(doc3d, "ksDocument3D")
         params = doc5.AdditionFormatParam()
         if params is None:
             raise RuntimeError("AdditionFormatParam вернул пустой объект")
