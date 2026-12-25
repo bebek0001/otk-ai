@@ -1035,8 +1035,12 @@ def compute_blank_from_step_model(m, mark: str, mgost: str, dens: float,
         vol_blank = t_std * b * l
 
     elif st == "Круг":
-        D = min(m.dx, m.dy)
-        d_std = pick_round_diameter(D + allow)
+        # STEP axes are model-local: the bar axis can be X, Y, or Z.
+        # The middle extent is the conservative round-section diameter.
+        D = sorted((float(m.dx), float(m.dy), float(m.dz)))[1]
+        # `allow` is the current axial cut allowance; the nominal diameter
+        # must cover the measured section and is selected from the exact list.
+        d_std = pick_round_diameter(D)
         Lz = m.length_mm + allow
         stock_desc = f"Круг {d_std} {gost_stock}"
         size_str = f"Круг {d_std}, L={Lz:.0f}"

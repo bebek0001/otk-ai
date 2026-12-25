@@ -85,11 +85,12 @@ def split_material(s: str) -> tuple:
 def _read_local_zip_entry(path: str, target: str) -> Optional[bytes]:
     """Read one stored/deflated local ZIP entry when the central directory is damaged."""
     try:
-        data = open(path, "rb").read()
+        with open(path, "rb") as stream:
+            data = stream.read()
     except OSError:
         return None
 
-    signature = b"PK\\x03\\x04"
+    signature = b"PK\x03\x04"
     pos = 0
     while True:
         pos = data.find(signature, pos)
