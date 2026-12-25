@@ -1,3 +1,39 @@
+def test_pinole_round_uses_kompas_body_cross_section(monkeypatch, tmp_path):
+    from pathlib import Path
+    from ui.screens import batch_tool as bt
+    from integrations.kompas import client
+    from core import step_reader
+
+    class FakeWorker:
+        def step(self, _source, destination):
+            Path(destination).write_bytes(b"step")
+            return {"ok": True}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client, "KompasWorker", FakeWorker)
+    density = 7850.0
+    clean_mass = 4.062
+    monkeypatch.setattr(step_reader, "read_step", lambda *_a, **_kw: SimpleNamespace(
+        shape_type="Круг", dx=36.0, dy=295.0, dz=36.0,
+        length_mm=295.0, width_mm=36.0, thickness_mm=36.0,
+        volume_mm3=clean_mass * 1e9 / density, blank_volume_mm3=0,
+        mass_part_kg=clean_mass, stock_size_hint="Круг 36, L=295",
+        shape_confidence="высокая", shape_evidence="STEP цилиндр",
+    ))
+    result = bt._blank_result(str(tmp_path / "pinole.m3d"))
+    info = SimpleNamespace(density=density, material="Сталь 45 ГОСТ 1050-2013",
+                           mass_kg=clean_mass, part_name="Пиноль")
+
+    assert bt._m3d_step_recommendation(
+        str(tmp_path / "pinole.m3d"), info, result, body=(295.0, 58.0, 58.0)
+    ) is True
+    assert "Круг 60" in result["new_sortament"]
+    assert result["stock_size"] == "Круг 60, L=300"
+    assert result["stock_mass_kg"] != ""
+
+
 from types import SimpleNamespace
 
 import pytest

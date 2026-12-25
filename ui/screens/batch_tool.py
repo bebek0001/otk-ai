@@ -753,7 +753,7 @@ def _m3d_card(info) -> dict:
 M3D_USE_BASE = True
 
 
-def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
+def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bool:
     """Временно экспортирует модель через фоновый КОМПАС и анализирует STEP.
 
     Материал не выводится из геометрии. Если плотность отсутствует, расчётная
@@ -800,6 +800,23 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
             if not model:
                 result["error"] = "Временный STEP не удалось прочитать OpenCASCADE"
                 return False
+            # KOMPAS body bounds can retain end bosses/flats omitted from a
+            # simplified STEP export. For round stock, never choose a bar smaller
+            # than the measured cross-section of the actual M3D body.
+            if model.shape_type == "Круг" and body:
+                try:
+                    body_dims = tuple(float(v) for v in body)
+                    if len(body_dims) == 3 and min(body_dims) > 0:
+                        model_dims = sorted((float(model.dx), float(model.dy), float(model.dz)), reverse=True)
+                        body_sorted = sorted(body_dims, reverse=True)
+                        if model_dims[0] > 1.8 * model_dims[1] and body_sorted[0] > 1.8 * body_sorted[1]:
+                            if body_sorted[1] > model_dims[1]:
+                                model.dx, model.dy, model.dz = body_dims
+                                model.length_mm = body_sorted[0]
+                                model.width_mm = body_sorted[1]
+                                model.thickness_mm = body_sorted[2]
+                except (TypeError, ValueError):
+                    pass
             supported = {
                 "Лист", "Круг", "Труба", "Квадрат", "ТрубаПроф",
                 "Двутавр", "Швеллер", "Уголок", "УголокНеравн",
@@ -811,7 +828,7 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict) -> bool:
                     _m3d_side_allowance()
                 )
                 if catalog_stock is not None:
-                    _fill_from_stock(result, card, catalog_stock, info)
+                    _fill_from_stock(result, _m3d_card(info), catalog_stock, info)
                     result["recommendation_source"] = catalog_stock.method
                     result["confidence"] = "средняя"
                     result["requires_confirmation"] = True
@@ -1095,7 +1112,7 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
         # Когда в модели нет распознанного сортамента, используем цепочку COM → STEP → OCP.
         # Геометрия может подсказать форму и размер заготовки, но не марку материала.
         if stock is None and not has_sortament:
-            if _m3d_step_recommendation(m3d_path, info, result):
+            if _m3d_step_recommendation(m3d_path, info, result, body=body):
                 return result
             _m3d_unavailable_fallback(
                 result, info, result.get("error") or "Материал и сортамент не указаны"
