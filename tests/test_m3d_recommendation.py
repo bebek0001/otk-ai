@@ -1,3 +1,45 @@
+def test_rejected_round_candidate_keeps_dims_and_logs_mass_inputs(monkeypatch, tmp_path):
+    from pathlib import Path
+    from ui.screens import batch_tool as bt
+    from integrations.kompas import client
+    from core import step_reader
+
+    class FakeWorker:
+        def body(self, _source):
+            return {"dims": [295.0, 36.0, 36.0]}
+
+        def step(self, _source, destination):
+            Path(destination).write_bytes(b"step")
+            return {"ok": True}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(client, "KompasWorker", FakeWorker)
+    density = 7850.0
+    clean_mass = 4.062
+    monkeypatch.setattr(step_reader, "read_step", lambda *_a, **_kw: SimpleNamespace(
+        shape_type="Круг", dx=36.0, dy=295.0, dz=36.0,
+        length_mm=295.0, width_mm=36.0, thickness_mm=36.0,
+        volume_mm3=clean_mass * 1e9 / density, blank_volume_mm3=0,
+        mass_part_kg=clean_mass, stock_size_hint="Круг 36, L=295",
+        shape_confidence="высокая", shape_evidence="STEP цилиндр",
+    ))
+    result = bt._blank_result(str(tmp_path / "pinole.m3d"))
+    info = SimpleNamespace(density=density, material="Сталь 45 ГОСТ 1050-2013",
+                           mass_kg=clean_mass, part_name="Пиноль")
+
+    assert bt._m3d_step_recommendation(
+        str(tmp_path / "pinole.m3d"), info, result
+    ) is False
+    assert result["dimensions_mm"] == "295×36×36"
+    assert result["stock_size"] == ""
+    assert "D=42 mm" in result["error"]
+    assert "L=300 mm" in result["error"]
+    assert "rho=7850 kg/m3" in result["error"]
+    assert "formula mass=" in result["error"]
+
+
 def test_pinole_round_uses_kompas_body_cross_section(monkeypatch, tmp_path):
     from pathlib import Path
     from ui.screens import batch_tool as bt
@@ -34,7 +76,23 @@ def test_pinole_round_uses_kompas_body_cross_section(monkeypatch, tmp_path):
     ) is True
     assert "Круг 60" in result["new_sortament"]
     assert result["stock_size"] == "Круг 60, L=300"
-    assert result["stock_mass_kg"] != ""
+    assert result["dimensions_mm"] == "295×58×58"
+    blank_mass = float(result["stock_mass_kg"].replace(",", "."))
+    assert blank_mass >= clean_mass
+    expected_mass = 3.141592653589793 * (0.060 ** 2) / 4 * 0.300 * density
+    assert abs(blank_mass - expected_mass) < 0.02
+
+    result.update(drawing_no="918079.02.00.001", part_name="Пиноль")
+    from core.client_format import export_client_xlsx
+    from openpyxl import load_workbook
+    target = tmp_path / "pinole.xlsx"
+    export_client_xlsx([result], str(target))
+    book = load_workbook(target, data_only=True)
+    assert book["Анализ M3D"].cell(2, 5).value == "295×58×58"
+    assert book["Анализ M3D"].cell(2, 9).value == "Круг 60, L=300"
+
+
+
 
 
 from types import SimpleNamespace

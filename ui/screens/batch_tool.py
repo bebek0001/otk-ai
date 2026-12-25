@@ -12,6 +12,7 @@ BATCH_TOOL.PY — Пакетная обработка чертежей (PDF, К�
 OpenCASCADE; такие рекомендации требуют подтверждения технологом.
 """
 
+import math
 import os
 import re
 import threading
@@ -753,6 +754,36 @@ def _m3d_card(info) -> dict:
 M3D_USE_BASE = True
 
 
+def _normalize_m3d_body_dims(value):
+    """Accept an unwrapped dimension triple or the worker.body response mapping."""
+    if isinstance(value, dict):
+        value = value.get("dims")
+    if not isinstance(value, (tuple, list)) or len(value) != 3:
+        return None
+    try:
+        dims = tuple(float(v) for v in value)
+    except (TypeError, ValueError):
+        return None
+    if any(not math.isfinite(v) or v <= 0 for v in dims):
+        return None
+    return dims
+
+
+def _m3d_dims_text(dims) -> str:
+    return "×".join(f"{float(v):g}" for v in dims) if dims else ""
+
+
+def _m3d_recommendation_diag(message: str) -> None:
+    """Write stock-selection diagnostics both to app log and KOMPAS batch log."""
+    line = "M3D подбор: " + str(message)
+    logger.info(line)
+    try:
+        from integrations.kompas.batch import _write_log_file
+        _write_log_file(line)
+    except Exception:                                      # noqa: BLE001
+        pass
+
+
 def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bool:
     """Временно экспортирует модель через фоновый КОМПАС и анализирует STEP.
 
@@ -775,15 +806,36 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
             step_path = os.path.join(td, "recommendation.step")
             worker = KompasWorker()
             try:
-                # The batch UI's separate body pass may not be present for a
-                # single M3D or when embodiment matching fails. Query KOMPAS
-                # directly here so round-stock sizing uses the actual model bounds.
-                if not body:
+                body_dims = _normalize_m3d_body_dims(
+                    body if body is not None else result.get("_body_dims_mm")
+                )
+                body_source = result.get("_dimensions_source", "argument body")
+                _m3d_recommendation_diag(
+                    f"{os.path.basename(m3d_path)}: body input type={type(body).__name__}, "
+                    f"value={body!r}; normalized={body_dims!r}; source={body_source}"
+                )
+                if body_dims is None:
                     try:
                         measured = worker.body(m3d_path)
-                        body = measured.get("dims") if isinstance(measured, dict) else None
-                    except Exception:                              # noqa: BLE001
-                        body = None
+                        body_dims = _normalize_m3d_body_dims(measured)
+                        body_source = ("worker.body/GetGabarit" if body_dims
+                                       else "worker.body: размеры недоступны")
+                        _m3d_recommendation_diag(
+                            f"{os.path.basename(m3d_path)}: worker.body response "
+                            f"type={type(measured).__name__}, value={measured!r}; "
+                            f"normalized={body_dims!r}"
+                        )
+                    except Exception as body_error:                  # noqa: BLE001
+                        body_dims = None
+                        body_source = "worker.body: exception"
+                        _m3d_recommendation_diag(
+                            f"{os.path.basename(m3d_path)}: worker.body raised "
+                            f"{type(body_error).__name__}: {body_error}"
+                        )
+                if body_dims is not None:
+                    result["_body_dims_mm"] = body_dims
+                    result["_dimensions_source"] = body_source
+                    result["dimensions_mm"] = _m3d_dims_text(body_dims)
                 exported = worker.step(m3d_path, step_path)
             finally:
                 worker.close()
@@ -808,7 +860,22 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
             model = read_step(step_path, density=density if density_known else None)
             if not model:
                 result["error"] = "Временный STEP не удалось прочитать OpenCASCADE"
+                _m3d_recommendation_diag(
+                    f"{os.path.basename(m3d_path)}: no STEP model; "
+                    f"body={result.get('_body_dims_mm')!r}; "
+                    f"source={result.get('_dimensions_source')!r}"
+                )
                 return False
+            body_dims = _normalize_m3d_body_dims(result.get("_body_dims_mm"))
+            if body_dims is None:
+                result["dimensions_mm"] = _m3d_dims_text((model.dx, model.dy, model.dz))
+                result["_dimensions_source"] = "STEP/OpenCASCADE"
+            _m3d_recommendation_diag(
+                f"{os.path.basename(m3d_path)}: STEP shape={model.shape_type!r}; "
+                f"STEP dims=({model.dx!r}, {model.dy!r}, {model.dz!r}) mm; "
+                f"length={model.length_mm!r} mm; volume={model.volume_mm3!r} mm3; "
+                f"body={body_dims!r} mm from {result.get('_dimensions_source')!r}"
+            )
             # KOMPAS body bounds can retain end bosses/flats omitted from a
             # simplified STEP export. For round stock, never choose a bar smaller
             # than the measured cross-section of the actual M3D body.
@@ -879,6 +946,33 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
                     f"Масса стандартного проката ({calc.get('mass_blank_kg', 0):.3f} кг) "
                     f"меньше массы детали ({part_mass:.3f} кг); предложение отклонено."
                 )
+                detail = (
+                    f"{os.path.basename(m3d_path)}: candidate rejected; "
+                    f"shape={model.shape_type!r}; STEP dims=({model.dx:g}, {model.dy:g}, "
+                    f"{model.dz:g}) mm; body={body_dims!r} mm; "
+                    f"assortment={calc.get('stock_desc')!r}; size={calc.get('size_str')!r}; "
+                    f"rho={density:g} kg/m3 (M3D density known={density_known}); "
+                    f"blank mass={calc.get('mass_blank_kg', 0):.6f} kg; "
+                    f"part mass={part_mass:.6f} kg; allowance={_m3d_side_allowance():g} mm"
+                )
+                if model.shape_type == "Круг":
+                    match = re.search(
+                        r"Круг\s*([0-9]+(?:[.,][0-9]+)?).*?L\s*=\s*([0-9]+(?:[.,][0-9]+)?)",
+                        str(calc.get("size_str", "")), re.I
+                    )
+                    if match:
+                        d_mm = float(match.group(1).replace(",", "."))
+                        l_mm = float(match.group(2).replace(",", "."))
+                        d_m, l_m = d_mm / 1000.0, l_mm / 1000.0
+                        volume_m3 = math.pi * d_m ** 2 / 4.0 * l_m
+                        formula_mass = volume_m3 * density
+                        detail += (
+                            f"; formula=pi*(D/1000)^2/4*(L/1000)*rho; "
+                            f"D={d_mm:g} mm; L={l_mm:g} mm; rho={density:g} kg/m3; "
+                            f"volume={volume_m3:.9f} m3; formula mass={formula_mass:.6f} kg"
+                        )
+                result["error"] += " Диагностика: " + detail
+                _m3d_recommendation_diag(detail)
                 return False
             if not calc.get("ok"):
                 result["error"] = "Тип заготовки неоднозначен: " + calc.get("message", "")[:150]
@@ -909,7 +1003,7 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
                 "УголокНеравн": "Уголок неравнополочный",
                 "ТрубаПроф": "Труба профильная",
             }.get(model.shape_type, model.shape_type)
-            result["dimensions_mm"] = f"{model.dx:g}×{model.dy:g}×{model.dz:g}"
+            result["dimensions_mm"] = _m3d_dims_text(body_dims or (model.dx, model.dy, model.dz))
             gost_match = re.search(r"ГОСТ\s*[0-9][0-9.\-]*", calc["stock_desc"], re.I)
             result["standard_gost"] = gost_match.group(0) if gost_match else ""
             result["allowance_mm"] = _m3d_side_allowance()
@@ -1034,6 +1128,15 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
                              f"(в файле сохранена {_fmt_mass_ru(info.mass_kg)})")
             info.mass_kg = round(kmass, 4)
 
+        body_dims = _normalize_m3d_body_dims(body)
+        if body_dims is not None:
+            result["_body_dims_mm"] = body_dims
+            result["_dimensions_source"] = "worker.body/GetGabarit (batch pass)"
+            result["dimensions_mm"] = _m3d_dims_text(body_dims)
+            _m3d_recommendation_diag(
+                f"{name}: process_one_m3d body type={type(body).__name__}, value={body!r}; "
+                f"normalized={body_dims!r}"
+            )
         card = _m3d_card(info)
         result["_raw_text"]     = info.protocol
         result["drawing_no"]    = info.drawing_no
@@ -1087,8 +1190,8 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
 
         stock = None
         est_note = ""
-        if body:
-            stock = m3d_stock.stock_from_body(body, info.material, info.mass_kg, info.density)
+        if body_dims:
+            stock = m3d_stock.stock_from_body(body_dims, info.material, info.mass_kg, info.density)
             if stock is None:
                 # габарит не равен заготовке (гнутая или составная деталь): сначала чтение
                 # по файлу, если оно сходится по массе, иначе оценка по габариту и массе
@@ -1121,7 +1224,7 @@ def process_one_m3d(m3d_path: str, emb: dict = None, base=None, body=None, kmass
         # Когда в модели нет распознанного сортамента, используем цепочку COM → STEP → OCP.
         # Геометрия может подсказать форму и размер заготовки, но не марку материала.
         if stock is None and not has_sortament:
-            if _m3d_step_recommendation(m3d_path, info, result, body=body):
+            if _m3d_step_recommendation(m3d_path, info, result, body=body_dims):
                 return result
             _m3d_unavailable_fallback(
                 result, info, result.get("error") or "Материал и сортамент не указаны"
