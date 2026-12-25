@@ -24,6 +24,8 @@
 import os
 import re
 import zipfile
+import struct
+import zlib
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Optional, Dict, Any, List
@@ -80,6 +82,40 @@ def split_material(s: str) -> tuple:
 # ЧТЕНИЕ XML ИЗ .m3d
 # ============================================================
 
+def _read_local_zip_entry(path: str, target: str) -> Optional[bytes]:
+    """Read one stored/deflated local ZIP entry when the central directory is damaged."""
+    try:
+        data = open(path, "rb").read()
+    except OSError:
+        return None
+
+    signature = b"PK\\x03\\x04"
+    pos = 0
+    while True:
+        pos = data.find(signature, pos)
+        if pos < 0:
+            return None
+        try:
+            (_sig, _version, flags, method, _time, _date, _crc, compressed_size,
+             _size, name_len, extra_len) = struct.unpack_from("<IHHHHHIIIHH", data, pos)
+            name_start = pos + 30
+            name_end = name_start + name_len
+            data_start = name_end + extra_len
+            encoding = "utf-8" if flags & 0x800 else "cp437"
+            name = data[name_start:name_end].decode(encoding, errors="replace")
+            data_end = data_start + compressed_size
+            if name == target and not (flags & 0x08) and data_end <= len(data):
+                payload = data[data_start:data_end]
+                if method == 0:
+                    return payload
+                if method == 8:
+                    return zlib.decompress(payload, -15)
+                return None
+        except (IndexError, struct.error, UnicodeDecodeError, zlib.error):
+            pass
+        pos += 4
+
+
 def _read_meta_xml(path: str) -> Optional[str]:
     """Достаёт MetaProductInfo из .m3d (это ZIP) и декодирует UTF-16 BE."""
     try:
@@ -95,8 +131,12 @@ def _read_meta_xml(path: str) -> Optional[str]:
                 return None
             raw = z.read(target)
     except zipfile.BadZipFile:
-        logger.error(f"m3d: файл не является ZIP: {path}")
-        return None
+        # Some KOMPAS files keep valid local ZIP entries but have a damaged
+        # central directory. Recover the metadata entry needed for properties.
+        raw = _read_local_zip_entry(path, "MetaProductInfo")
+        if raw is None:
+            logger.error(f"m3d: файл не является читаемым ZIP: {path}")
+            return None
     except Exception as e:
         logger.error(f"m3d: ошибка открытия {path}: {e}")
         return None
