@@ -180,7 +180,7 @@ def test_missing_material_reaches_step_recommendation(monkeypatch, tmp_path):
     monkeypatch.setattr(bt.drawing_db, "lookup_by_drawing_no_readonly", lambda _no: None)
     called = []
 
-    def recommend(path, actual_info, result):
+    def recommend(path, actual_info, result, body=None):
         called.append((path, actual_info))
         result.update(status="⚠ проверить", source="M3D+STEP", requires_confirmation=True)
         return True
@@ -204,7 +204,7 @@ def test_missing_sortament_with_material_reaches_step_recommendation(monkeypatch
     monkeypatch.setattr(m3d_stock, "read_stock", lambda *a: None)
     called = []
 
-    def recommend(path, actual_info, result):
+    def recommend(path, actual_info, result, body=None):
         called.append(path)
         result.update(status="⚠ проверить", source="M3D+STEP", requires_confirmation=True)
         return True
