@@ -557,6 +557,12 @@ def measure(app, path: str, explore: bool = False, api5: bool = False) -> BodyRe
                     top = CastTo(doc, "IKompasDocument3D").TopPart
                 except Exception as e2:                            # noqa: BLE001
                     res.attempts.append(f"TopPart через IKompasDocument3D -> ошибка: {str(e2)[:80]}")
+                    # API7 automation often exposes TopPart directly; retain it as
+                    # a fallback when API5 casting/type-library inspection is unavailable.
+                    try:
+                        top = getattr(doc, "TopPart", None)
+                    except Exception:                              # noqa: BLE001
+                        top = None
         if doc is None:
             res.error = "КОМПАС не открыл модель"
             return res

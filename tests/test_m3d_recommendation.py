@@ -185,9 +185,9 @@ def test_unavailable_step_still_fills_result_row():
     info = SimpleNamespace(material="", mass_kg=0.8)
     bt._m3d_unavailable_fallback(result, info, "КОМПАС доступен только на Windows")
 
-    assert result["new_sortament"] == "Тип заготовки определить по геометрии модели"
-    assert result["stock_size"]
-    assert result["stock_mass_kg"].startswith("Не рассчитана")
+    assert result["new_sortament"] == ""
+    assert result["stock_size"] == ""
+    assert result["stock_mass_kg"] == ""
     assert result["requires_confirmation"] is True
     assert result["confidence"] == "низкая"
     assert "КОМПАС" in result["error"]
@@ -209,7 +209,8 @@ def test_unknown_step_profile_is_not_reported_as_rectangular_stock(monkeypatch):
 
     monkeypatch.setattr(client, "KompasWorker", FakeWorker)
     monkeypatch.setattr(step_reader, "read_step", lambda *_a, **_kw: SimpleNamespace(
-        shape_type="Профиль", dx=100.0, dy=50.0, dz=500.0, volume_mm3=1_000_000.0
+        shape_type="Профиль", dx=100.0, dy=50.0, dz=500.0,
+        volume_mm3=1_000_000.0, mass_part_kg=0.1
     ))
     result = bt._blank_result("profile.m3d")
     info = SimpleNamespace(density=None, material="", mass_kg=None)
@@ -335,7 +336,7 @@ def test_kompas_stock_hint_argument_is_accepted_and_forwarded(monkeypatch, tmp_p
     from ui.screens import batch_tool as bt
 
     received = []
-    monkeypatch.setattr(bt, "_process_m3d_rows", lambda path, ai, body, bodies: (
+    monkeypatch.setattr(bt, "_process_m3d_rows", lambda path, ai, body, bodies, stock_hint=None: (
         received.append(body) or []))
     assert bt.process_files(str(tmp_path / "part.m3d"), stock_hint=(100, 50, 25)) == []
     assert received == [(100.0, 50.0, 25.0)]

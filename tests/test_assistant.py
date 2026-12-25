@@ -64,9 +64,9 @@ def test_client_format_rows():
     ]
     rows = cf.rows_for_client(res)
     assert rows[0][3] == "Шестигранник 24 ГОСТ 2879-2006/ Ст2пс ГОСТ 535-2005"
-    assert rows[0][4] == "Шестигранник 24, L=150"
+    assert rows[0][4] == "150"
     assert rows[0][5] == "0,6" and rows[0][6] == "0,33"
-    assert rows[1][3] == "" and rows[1][7] == "длина не определена"
+    assert rows[1][3] == "Не определено" and rows[1][4] == "Не определено" and rows[1][7] == "длина не определена"
 
 
 def test_mass_check():

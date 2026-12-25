@@ -93,7 +93,7 @@ def test_export_keeps_size_for_kompas_cross_check_rows():
            "stock_size": "HxL = 120x230", "stock_mass_kg": "1,08", "clean_mass_kg": "0,972",
            "error": "Габарит КОМПАС расходится"}
     out = cf.rows_for_client([row])[0]
-    assert "120x230" in str(out)
+    assert "120×230" in str(out)
 
 
 def test_angle_and_square_tube_blank_mass():
