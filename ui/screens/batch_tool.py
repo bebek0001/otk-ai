@@ -874,8 +874,8 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
                 f"{os.path.basename(m3d_path)}: STEP shape={model.shape_type!r}; "
                 f"STEP dims=({model.dx!r}, {model.dy!r}, {model.dz!r}) mm; "
                 f"length={model.length_mm!r} mm; volume={model.volume_mm3!r} mm3; "
-                f"blank volume={model.blank_volume_mm3!r} mm3; hint={model.stock_size_hint!r}; "
-                f"evidence={model.shape_evidence!r}; body={body_dims!r} mm from "
+                f"blank volume={getattr(model, 'blank_volume_mm3', None)!r} mm3; hint={getattr(model, 'stock_size_hint', None)!r}; "
+                f"evidence={getattr(model, 'shape_evidence', None)!r}; body={body_dims!r} mm from "
                 f"{result.get('_dimensions_source')!r}"
             )
             # KOMPAS body bounds can retain end bosses/flats omitted from a
