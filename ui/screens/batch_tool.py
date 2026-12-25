@@ -879,20 +879,21 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
             # KOMPAS body bounds can retain end bosses/flats omitted from a
             # simplified STEP export. For round stock, never choose a bar smaller
             # than the measured cross-section of the actual M3D body.
-            if model.shape_type == "Круг" and body:
-                try:
-                    body_dims = tuple(float(v) for v in body)
-                    if len(body_dims) == 3 and min(body_dims) > 0:
-                        model_dims = sorted((float(model.dx), float(model.dy), float(model.dz)), reverse=True)
-                        body_sorted = sorted(body_dims, reverse=True)
-                        if model_dims[0] > 1.8 * model_dims[1] and body_sorted[0] > 1.8 * body_sorted[1]:
-                            if body_sorted[1] > model_dims[1]:
-                                model.dx, model.dy, model.dz = body_dims
-                                model.length_mm = body_sorted[0]
-                                model.width_mm = body_sorted[1]
-                                model.thickness_mm = body_sorted[2]
-                except (TypeError, ValueError):
-                    pass
+            if model.shape_type == "Круг" and body_dims:
+                model_dims = sorted((float(model.dx), float(model.dy), float(model.dz)), reverse=True)
+                body_sorted = sorted(body_dims, reverse=True)
+                if (model_dims[0] > 1.8 * model_dims[1]
+                        and body_sorted[0] > 1.8 * body_sorted[1]):
+                    if body_sorted[1] > model_dims[1]:
+                        model.dx, model.dy, model.dz = body_dims
+                        model.length_mm = body_sorted[0]
+                        model.width_mm = body_sorted[1]
+                        model.thickness_mm = body_sorted[2]
+                        _m3d_recommendation_diag(
+                            f"{os.path.basename(m3d_path)}: round STEP bounds reconciled "
+                            f"with worker.body: STEP={model_dims!r} mm, body={body_dims!r} mm; "
+                            f"round diameter axis={body_sorted[1]:g} mm"
+                        )
             supported = {
                 "Лист", "Круг", "Труба", "Квадрат", "ТрубаПроф",
                 "Двутавр", "Швеллер", "Уголок", "УголокНеравн",

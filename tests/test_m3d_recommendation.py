@@ -34,10 +34,10 @@ def test_rejected_round_candidate_keeps_dims_and_logs_mass_inputs(monkeypatch, t
     ) is False
     assert result["dimensions_mm"] == "295×36×36"
     assert result["stock_size"] == ""
-    assert "D=42 mm" in result["error"]
+    assert "D=36 mm" in result["error"]
     assert "L=300 mm" in result["error"]
     assert "rho=7850 kg/m3" in result["error"]
-    assert "formula mass=" in result["error"]
+    assert "formula mass=2.397" in result["error"]
 
 
 def test_pinole_round_uses_kompas_body_cross_section(monkeypatch, tmp_path):
@@ -307,6 +307,7 @@ def test_unknown_step_profile_is_not_reported_as_rectangular_stock(monkeypatch):
     monkeypatch.setattr(client, "KompasWorker", FakeWorker)
     monkeypatch.setattr(step_reader, "read_step", lambda *_a, **_kw: SimpleNamespace(
         shape_type="Профиль", dx=100.0, dy=50.0, dz=500.0,
+        length_mm=500.0, width_mm=100.0, thickness_mm=50.0,
         volume_mm3=1_000_000.0, mass_part_kg=0.1
     ))
     result = bt._blank_result("profile.m3d")
