@@ -538,9 +538,31 @@ def _detect_shape_type(dx: float, dy: float, dz: float, faces: Dict[str, Any],
                 r_in = inner[0]
                 wall = r_out - r_in
                 ring_vol = math.pi * (r_out ** 2 - r_in ** 2) * L
-                if ring_vol > 0 and abs(ring_vol - volume_mm3) / ring_vol < 0.35:
+                solid_vol = math.pi * r_out ** 2 * L
+                # A hollow stock candidate must contain the finished part's
+                # actual volume. The old 35% relative tolerance accepted an
+                # undersized tube whose mass was below the finished M3D mass.
+                if (ring_vol > 0 and ring_vol >= volume_mm3 * 0.98
+                        and abs(ring_vol - volume_mm3) / ring_vol < 0.35):
                     return "Труба", f"Труба {D:.0f}x{wall:.0f}, L={L:.0f}", ring_vol
-            # сплошной круг: заполненность близка к π/4 ≈ 0.785
+                # If the hollow-ring hypothesis cannot contain the STEP solid,
+                # but the measured outer axial cylinder can, a solid round bar
+                # is a physically feasible parent blank. Keep this generic and
+                # geometry-based; the normal mass check still decides acceptance.
+                if ring_vol > 0 and ring_vol < volume_mm3 * 0.98 and solid_vol >= volume_mm3 * 1.02:
+                    logger.warn(
+                        "STEP: трубная гипотеза отклонена по объёму: "
+                        f"кольцевая заготовка D={D:.3f}, стенка={wall:.3f}, L={L:.3f} "
+                        f"имеет V={ring_vol:.3f} мм3 при V детали={volume_mm3:.3f} мм3; "
+                        f"сплошной осевой круг D={D:.3f}, L={L:.3f} имеет V={solid_vol:.3f} мм3"
+                    )
+                    hint = (
+                        f"Круг {D:.0f}, L={L:.0f}; трубное сечение STEP отклонено: "
+                        f"кольцевая заготовка D={D:.1f}×{wall:.1f} меньше объёма детали; "
+                        "сплошной круг допустим по объёму"
+                    )
+                    return "Круг", hint, solid_vol
+            # Сплошной круг: без осевой полости заполненность близка к π/4 ≈ 0.785.
             if fill > 0.55:
                 return "Круг", f"Круг {D:.0f}, L={L:.0f}", math.pi * (D ** 2) / 4 * L
 

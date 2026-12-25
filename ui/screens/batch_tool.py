@@ -874,7 +874,9 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
                 f"{os.path.basename(m3d_path)}: STEP shape={model.shape_type!r}; "
                 f"STEP dims=({model.dx!r}, {model.dy!r}, {model.dz!r}) mm; "
                 f"length={model.length_mm!r} mm; volume={model.volume_mm3!r} mm3; "
-                f"body={body_dims!r} mm from {result.get('_dimensions_source')!r}"
+                f"blank volume={model.blank_volume_mm3!r} mm3; hint={model.stock_size_hint!r}; "
+                f"evidence={model.shape_evidence!r}; body={body_dims!r} mm from "
+                f"{result.get('_dimensions_source')!r}"
             )
             # KOMPAS body bounds can retain end bosses/flats omitted from a
             # simplified STEP export. For round stock, never choose a bar smaller
@@ -1015,9 +1017,16 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
                 if model.shape_type in {"Двутавр", "Швеллер", "Уголок", "УголокНеравн", "ТрубаПроф"}
                 else ""
             )
+            tube_rejected_note = (
+                " Трубная гипотеза отклонена: кольцевой объём STEP меньше объёма детали; "
+                "выбран сплошной круг, наружный цилиндр и расчётная масса заготовки "
+                "проверены по STEP и плотности M3D."
+                if "трубное сечение STEP отклонено" in str(getattr(model, "stock_size_hint", ""))
+                else ""
+            )
             result["error"] = (f"Рекомендация по геометрии STEP; уверенность: {result['confidence']}; "
                                 f"обязательное подтверждение технологом; {density_note}. "
-                                "Материал по геометрии не определялся." + profile_note)
+                                "Материал по геометрии не определялся." + profile_note + tube_rejected_note)
             return True
     except Exception as e:  # noqa: BLE001
         logger.warn(f"M3D STEP-анализ {os.path.basename(m3d_path)}: {e}")

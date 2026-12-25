@@ -1,3 +1,21 @@
+def test_axial_hollow_geometry_falls_back_to_solid_round_only_when_tube_volume_is_too_small():
+    # The STEP has an outer axial cylinder and a bore. Its annular volume is
+    # smaller than the measured part, so a tube blank cannot make this solid.
+    # A solid round blank fits the measured volume and remains subject to mass checks.
+    volume_mm3 = 518_990.728
+    faces = {"cylinders": [
+        {"r": 29.0, "axis": (1.0, 0.0, 0.0)},
+        {"r": 20.0, "axis": (1.0, 0.0, 0.0)},
+    ]}
+    shape, hint, blank_volume = step_reader._detect_shape_type(
+        295.0, 58.0, 58.0, faces, volume_mm3,
+        oriented_dims=[295.0, 58.0, 58.0],
+    )
+    assert shape == "Круг"
+    assert "трубное сечение STEP отклонено" in hint
+    assert blank_volume > volume_mm3
+
+
 def test_rejected_round_candidate_keeps_dims_and_logs_mass_inputs(monkeypatch, tmp_path):
     from pathlib import Path
     from ui.screens import batch_tool as bt
