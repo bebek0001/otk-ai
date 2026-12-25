@@ -5,6 +5,9 @@ def test_pinole_round_uses_kompas_body_cross_section(monkeypatch, tmp_path):
     from core import step_reader
 
     class FakeWorker:
+        def body(self, _source):
+            return {"dims": [295.0, 58.0, 58.0]}
+
         def step(self, _source, destination):
             Path(destination).write_bytes(b"step")
             return {"ok": True}
@@ -27,7 +30,7 @@ def test_pinole_round_uses_kompas_body_cross_section(monkeypatch, tmp_path):
                            mass_kg=clean_mass, part_name="Пиноль")
 
     assert bt._m3d_step_recommendation(
-        str(tmp_path / "pinole.m3d"), info, result, body=(295.0, 58.0, 58.0)
+        str(tmp_path / "pinole.m3d"), info, result
     ) is True
     assert "Круг 60" in result["new_sortament"]
     assert result["stock_size"] == "Круг 60, L=300"

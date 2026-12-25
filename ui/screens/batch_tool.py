@@ -775,6 +775,15 @@ def _m3d_step_recommendation(m3d_path: str, info, result: dict, body=None) -> bo
             step_path = os.path.join(td, "recommendation.step")
             worker = KompasWorker()
             try:
+                # The batch UI's separate body pass may not be present for a
+                # single M3D or when embodiment matching fails. Query KOMPAS
+                # directly here so round-stock sizing uses the actual model bounds.
+                if not body:
+                    try:
+                        measured = worker.body(m3d_path)
+                        body = measured.get("dims") if isinstance(measured, dict) else None
+                    except Exception:                              # noqa: BLE001
+                        body = None
                 exported = worker.step(m3d_path, step_path)
             finally:
                 worker.close()
