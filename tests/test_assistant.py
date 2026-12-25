@@ -257,7 +257,7 @@ def test_export_stamp_sortament_without_size():
          "error": "габариты не заданы"}
     row = cf.rows_for_client([r])[0]
     assert row[3] == "Лист 6 ГОСТ 19903-2015/ 12Х18Н10Т ГОСТ 7350-77"
-    assert row[4] == "" and row[7] == "габариты не заданы"
+    assert row[4] == "Не определено" and row[7] == "габариты не заданы"
 
 
 def test_import_takes_technologist_block_when_headers_repeat(tmp_path, monkeypatch):
