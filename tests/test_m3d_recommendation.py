@@ -5,6 +5,27 @@ import pytest
 from core import step_reader
 
 
+def test_pinole_round_uses_middle_axis_and_correct_blank_mass():
+    from core.engine import compute_blank_from_step_model
+
+    density = 7850.0
+    clean_mass = 4.062
+    model = SimpleNamespace(
+        shape_type="Круг",
+        dx=36.0, dy=295.0, dz=58.0,
+        length_mm=295.0, width_mm=58.0, thickness_mm=36.0,
+        volume_mm3=clean_mass * 1e9 / density,
+    )
+    result = compute_blank_from_step_model(
+        model, "Сталь 45", "ГОСТ 1050-2013", density, 5.0, "test STEP"
+    )
+
+    assert result["ok"] is True
+    assert "Круг 60" in result["stock_desc"]
+    assert "L=300" in result["size_str"]
+    assert result["mass_blank_kg"] >= clean_mass
+    assert abs(result["mass_blank_kg"] - 6.66) < 0.02
+
 def test_step_reader_marks_default_density_conditional():
     # Без плотности используется явно условная плотность стали.
     assert step_reader._effective_density(None) == (7850.0, True)
@@ -172,7 +193,7 @@ def test_unavailable_step_still_fills_result_row():
     assert "КОМПАС" in result["error"]
 
 
-def test_unknown_step_profile_gets_bounding_blank_not_fake_profile(monkeypatch):
+def test_unknown_step_profile_is_not_reported_as_rectangular_stock(monkeypatch):
     from pathlib import Path
     from ui.screens import batch_tool as bt
     from core import step_reader
@@ -193,10 +214,10 @@ def test_unknown_step_profile_gets_bounding_blank_not_fake_profile(monkeypatch):
     result = bt._blank_result("profile.m3d")
     info = SimpleNamespace(density=None, material="", mass_kg=None)
 
-    assert bt._m3d_step_recommendation("profile.m3d", info, result) is True
-    assert result["stock_size"].startswith("110×60×510")
-    assert "Прямоугольная" in result["new_sortament"]
-    assert result["standard_gost"] == ""
+    assert bt._m3d_step_recommendation("profile.m3d", info, result) is False
+    assert not result.get("stock_size")
+    assert "не распознан" in result["error"].lower()
+    assert not result.get("stock_mass_kg")
     assert result["conditional_density"] is True
     assert result["requires_confirmation"] is True
 
